@@ -206,7 +206,7 @@ const SEED = {
   name:"Thibaud Marotta", brand:"Marotta Consulting", title:"Intermédiaire en assurance et prévoyance", street:"Sonville", nr:"20", zip:"2534", city:"Orvin", country:"CH",
   phone:"079 501 95 82", email:"thibaud@marotta.ch", web:"www.marotta.ch",
   bank:"RAIFFEISEN", iban:"CH61 8080 8002 2233 6171 1", bic:"RAIFCH22", clearing:"80808",
-  rate:130, feeMode:"pct", feePct:5, feeFixed:15, delay:20, qr:true, addrX:117, addrY:50,
+  rate:150, feeMode:"pct", feePct:5, feeFixed:15, delay:20, qr:true, addrX:117, addrY:50,
   text:"Voici la facture de mes honoraires pour le mandat accompli. Je vous prie de bien vouloir vous acquitter de cette facture dans un délai de {delai} jours.\n\nEn vous remerciant d'avance, veuillez agréer, {politesse}, mes meilleures salutations.",
   footer:"Thibaud Marotta – intermédiaire d'assurance inscrit au registre de la FINMA, n° F01587487"
  },
@@ -246,7 +246,16 @@ let sb=(window.supabase&&!SUPA_URL.startsWith("__"))?window.supabase.createClien
 let DB=null, uid=null, remoteAt=null, dirty=false, saving=false, syncState="none", wTimer=null;
 function freshSeed(){const d=JSON.parse(JSON.stringify(SEED));d.savedAt=0;addDefaults(d);return d}
 /* ajoute les nouveaux modèles de lettres livrés avec l'app, sans toucher à ceux de l'utilisateur */
+/* modèles de facture livrés avec l'app ({annee} = année fiscale = année de la facture - 1) */
+const DEFAULT_INV_TPL=[
+  {id:"i1",name:"Déclaration d'impôt (forfait 150 CHF)",subject:"Déclaration d'impôt {annee}",fee:false,
+   lines:[{d:"Déclaration d'impôt {annee} – forfait de base",q:1,p:150}],
+   text:"Voici la facture de mes honoraires pour le mandat accompli de remplir votre déclaration d'impôt {annee}. Je vous prie de bien vouloir vous acquitter de cette facture dans un délai de {delai} jours.\n\nEn vous remerciant d'avance, veuillez agréer, {politesse}, mes meilleures salutations."}
+];
 function addDefaults(d){d.templates=d.templates||[];
+  d.invTemplates=d.invTemplates||[];DEFAULT_INV_TPL.forEach(t=>{if(!d.invTemplates.some(x=>x.id===t.id))d.invTemplates.push(JSON.parse(JSON.stringify(t)))});
+  /* nouveau tarif horaire 150 CHF (appliqué une seule fois si l'ancien tarif 130 était encore en place) */
+  if(d.settings&&!d.settings.rateV150){if(+d.settings.rate===130)d.settings.rate=150;d.settings.rateV150=true}
   /* e-mails : « Meilleures salutations » est déjà dans la signature Outlook (retiré une seule fois) */
   if(d.settings&&!d.settings.mailV2){const m=d.settings.mail;if(m)["body","bodyDevis"].forEach(k=>{if(typeof m[k]==="string")m[k]=m[k].replace(/\n*Meilleures salutations[ \t]*(?=\n|$)/,"")});d.settings.mailV2=true}
   if(d.settings&&typeof d.settings.text==="string")d.settings.text=d.settings.text.replace("{delai} jours ouvrables","{delai} jours");d.insurers=d.insurers||[];d.activities=d.activities||[];d.letters=d.letters||[];
@@ -358,7 +367,7 @@ function docHTML(f){
   const s=DB.settings, c=client(f.client), {rows,total}=calc(f), cur=f.cur||"CHF";
   const hasR=rows.some(l=>+l.r);
   const polite=politeOf(c);
-  const text=(f.text||"").trim()?f.text:(f.type==="devis"?"Voici mon offre pour le mandat décrit ci-dessus. Je reste à votre disposition pour toute question.\n\nVeuillez agréer, "+polite+", mes meilleures salutations.":s.text.replace("{delai}",s.delay).replace("{politesse}",polite));
+  const text=((f.text||"").trim()?f.text:(f.type==="devis"?"Voici mon offre pour le mandat décrit ci-dessus. Je reste à votre disposition pour toute question.\n\nVeuillez agréer, "+polite+", mes meilleures salutations.":s.text)).replace(/\{delai\}/g,s.delay).replace(/\{politesse\}/g,polite);
   const tr=rows.map((l,i)=>{
     const last=i===rows.length-1;
     if(l.k==="note") return `<tr class="note${last?' last':''}"><td class="desc" colspan="${hasR?5:4}">${esc(l.d)}</td></tr>`;
@@ -687,6 +696,7 @@ function vEdit(clientId){resetMain();
      <label class="f">N° facture<input id="e_no" value="${esc(f.no)}"></label>
      <label class="f">Monnaie<select id="e_cur"><option>CHF</option><option>EUR</option></select></label>
     </div>
+    <label class="f" style="margin-top:10px">Partir d'un modèle<select id="e_tpl"><option value="">— aucun —</option>${(DB.invTemplates||[]).map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select></label>
     <label class="f" style="margin-top:10px">Objet (bandeau bleu)<input id="e_subject" value="${esc(f.subject)}" placeholder="ex. Conseil administratif et fiscal"></label>
    </div>
    <div class="card"><h3>Lignes</h3><div class="lines" id="lines"></div>
@@ -695,7 +705,7 @@ function vEdit(clientId){resetMain();
    </div>
    <div class="card"><h3>Texte sous le total</h3><textarea id="e_text" rows="5" placeholder="Laisse vide pour le texte standard (réglable dans Paramètres)">${esc(f.text||"")}</textarea>
     <label class="row" style="margin-top:8px;font-size:13px"><input type="checkbox" id="e_qr" ${f.qr!==false?"checked":""}> Ajouter la QR-facture (page 2)</label></div>
-   <div class="row"><button class="btn pri" id="e_save">Enregistrer</button><button class="btn" id="e_print">🖨 Enregistrer + imprimer</button><div class="sp"></div>${isNew?"":'<button class="btn danger" id="e_del">Supprimer</button>'}</div>
+   <div class="row"><button class="btn pri" id="e_save">Enregistrer</button><button class="btn" id="e_print">🖨 Enregistrer + imprimer</button><button class="btn" id="e_tsave" title="Réutiliser l'objet, les lignes et le texte de cette facture pour les prochaines">Enregistrer comme modèle</button><div class="sp"></div>${isNew?"":'<button class="btn danger" id="e_del">Supprimer</button>'}</div>
    ${f.src?`<p class="muted" style="font-size:12px">Importée depuis : B. Client/${esc(f.src)}</p>`:""}
   </div><div class="previewWrap" id="pw"><div class="scaler" id="pv"></div></div></div>`;
   $("#e_type").value=f.type;$("#e_status").value=f.status;$("#e_client").value=f.client;$("#e_cur").value=f.cur||"CHF";
@@ -725,6 +735,16 @@ function vEdit(clientId){resetMain();
     drawLines();preview()});
   ["e_type","e_status","e_date","e_cur","e_subject","e_text","e_qr"].forEach(id=>{$("#"+id).addEventListener("input",preview);$("#"+id).addEventListener("change",preview)});
   $("#e_no").addEventListener("input",()=>{noTouched=true;preview()});
+  $("#e_tpl").addEventListener("change",e=>{const t=(DB.invTemplates||[]).find(x=>x.id===e.target.value);if(!t)return;
+    const filled=f.lines.some(l=>!l.k&&(l.d||"").trim());
+    if(filled&&!confirm("Remplacer l'objet, les lignes et le texte par le modèle « "+t.name+" » ?")){e.target.value="";return}
+    const an=String(+(($("#e_date").value||todayIso()).slice(0,4))-1), A=x=>String(x||"").replace(/\{annee\}/g,an), s=DB.settings;
+    f.subject=A(t.subject);f.text=A(t.text);f.lines=t.lines.map(l=>({...l,d:A(l.d)}));
+    if(t.fee&&!f.lines.some(l=>l.k==="pct"||l.k==="fee"))f.lines.push(s.feeMode==="pct"?{k:"pct",d:`Frais administratifs (${s.feePct}%)`,pct:s.feePct}:{k:"fee",d:"Frais administratifs",q:1,p:s.feeFixed});
+    $("#e_subject").value=f.subject;$("#e_text").value=f.text;drawLines();preview();toast("Modèle appliqué : vérifie le client puis enregistre")});
+  $("#e_tsave").onclick=()=>{read();const n=prompt("Nom du modèle :",f.subject||"Mon modèle");if(!n)return;
+    DB.invTemplates=DB.invTemplates||[];DB.invTemplates.push({id:"i"+Date.now(),name:n,subject:f.subject,text:f.text,fee:false,lines:JSON.parse(JSON.stringify(f.lines))});
+    save();toast("Modèle « "+n+" » enregistré")};
   $("#e_client").addEventListener("change",e=>{if(client(e.target.value).country==="FR")$("#e_cur").value="EUR";preview()});
   function store(){read();if(!f.client){toast("Choisis un client");return false}
     const dup=DB.invoices.find(x=>x.no===f.no&&x.id!==f.id&&x.type===f.type);if(dup&&!confirm("Le numéro "+f.no+" existe déjà. Enregistrer quand même ?"))return false;
