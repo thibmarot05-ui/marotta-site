@@ -179,6 +179,7 @@ table.items .desc{white-space:pre-line}
     <button data-v="clients">Clients</button>
     <button data-v="list">Factures</button>
     <button data-v="letters">Lettres</button>
+    <button data-v="compta">Compta</button>
     <button data-v="settings">Paramètres</button>
   </nav>
   <div class="sp"></div>
@@ -252,7 +253,7 @@ const DEFAULT_INV_TPL=[
    lines:[{d:"Déclaration d'impôt {annee} – forfait de base",q:1,p:150}],
    text:"Voici la facture de mes honoraires pour le mandat accompli de remplir votre déclaration d'impôt {annee}. Je vous prie de bien vouloir vous acquitter de cette facture dans un délai de {delai} jours.\n\nEn vous remerciant d'avance, veuillez agréer, {politesse}, mes meilleures salutations."}
 ];
-function addDefaults(d){d.templates=d.templates||[];
+function addDefaults(d){d.templates=d.templates||[];d.expenses=d.expenses||[];
   d.invTemplates=d.invTemplates||[];DEFAULT_INV_TPL.forEach(t=>{if(!d.invTemplates.some(x=>x.id===t.id))d.invTemplates.push(JSON.parse(JSON.stringify(t)))});
   /* nouveau tarif horaire 150 CHF (appliqué une seule fois si l'ancien tarif 130 était encore en place) */
   if(d.settings&&!d.settings.rateV150){if(+d.settings.rate===130)d.settings.rate=150;d.settings.rateV150=true}
@@ -344,7 +345,8 @@ const dueDate=f=>addDays(f.date,DB.settings.delay||20);  /* échéance = date de
 function isLate(f){return f.type==="facture"&&f.status==="envoyee"&&dueDate(f)<todayIso()}
 function statusTag(f){
   if(f.type==="devis") return '<span class="tag devis">Devis</span>';
-  if(isLate(f)) return '<span class="tag retard">En retard</span>';
+  const r=(f.reminders||[]).length;
+  if(isLate(f)) return `<span class="tag retard" title="${r?"Dernier rappel le "+dFr(f.reminders[r-1].date):""}">En retard${r?" · "+remLabel(r).toLowerCase()+" envoyé":""}</span>`;
   return {brouillon:'<span class="tag brouillon">Brouillon</span>',envoyee:'<span class="tag envoyee">Envoyée</span>',payee:'<span class="tag payee">Payée</span>'}[f.status]||"";
 }
 /* N° : AAAAJJMM-n, n = n-ième facture du client (comme dans les fichiers Excel) */
@@ -467,8 +469,11 @@ const printInv=f=>printPages(docHTML(f),f.no+(f.type==="devis"?" (Devis)":"")+" 
 const MAIL_DEF={
   subject:"{type} {no} – {marque}",
   body:"{bonjour}\n\nVeuillez trouver ci-joint ma {type_min} n° {no} du {date}, d'un montant de {montant}, payable jusqu'au {echeance}.\n\nVous pouvez la régler facilement en scannant le QR code avec votre application bancaire.\n\nJe reste à votre disposition pour toute question.\n\n{signature}",
-  bodyDevis:"{bonjour}\n\nVeuillez trouver ci-joint mon devis n° {no} du {date}, d'un montant de {montant}.\n\nJe reste à votre disposition pour toute question et me réjouis de votre retour.\n\n{signature}"
+  bodyDevis:"{bonjour}\n\nVeuillez trouver ci-joint mon devis n° {no} du {date}, d'un montant de {montant}.\n\nJe reste à votre disposition pour toute question et me réjouis de votre retour.\n\n{signature}",
+  remSubject:"{niveau} – Facture {no} – {marque}",
+  remBody:"{bonjour}\n\nSauf erreur de ma part, la facture n° {no} du {date}, d'un montant de {montant}, arrivée à échéance le {echeance}, n'a pas encore été réglée.\n\nJe vous remercie de bien vouloir procéder au paiement dans les 10 prochains jours. Vous trouverez la facture en pièce jointe : le QR code permet de la régler facilement depuis votre application bancaire.\n\nSi le paiement a été effectué entre-temps, merci de ne pas tenir compte de ce message.\n\n{signature}"
 };
+const remLabel=n=>n<=1?"Rappel":n+"e rappel";
 const loadJs=src=>new Promise((res,rej)=>{if(document.querySelector(`script[src="${src}"]`))return res();const s=document.createElement("script");s.src=src;s.onload=res;s.onerror=()=>rej(new Error("chargement "+src));document.head.appendChild(s)});
 const pdfName=f=>(f.type==="devis"?"Devis ":"Facture ")+f.no+" - "+cname(client(f.client)).replace(/[\\/:*?"<>|]/g,"")+".pdf";
 /* PDF fidèle à l'impression : chaque page A4 est photographiée en haute définition (QR code lisible) */
@@ -490,15 +495,15 @@ async function makePdf(f){
     return pdf.output("blob");
   }finally{box.remove()}
 }
-function mailText(f){
-  const s=DB.settings,c=client(f.client),m=Object.assign({},MAIL_DEF,s.mail||{}),dv=f.type==="devis";
+function mailText(f,kind){
+  const s=DB.settings,c=client(f.client),m=Object.assign({},MAIL_DEF,s.mail||{}),dv=f.type==="devis",rem=kind==="rappel";
   const bonjour=c.company&&!c.civ?"Bonjour,":(c.civ&&c.last?"Bonjour "+c.civ+" "+c.last+",":"Bonjour,");
   /* par défaut, pas de signature texte : c'est Outlook qui ajoute la vraie signature (logo, mise en forme) */
   const sig=s.mailSig?[s.name,s.title,s.brand,s.phone,s.email,s.web].filter(Boolean).join("\n"):"";
   const v={type:dv?"Devis":"Facture",type_min:dv?"devis":"facture",no:f.no,date:dFr(f.date),montant:money(calc(f).total,f.cur||"CHF").replace(/ /g," "),
-    echeance:dFr(dueDate(f)),objet:f.subject||"",marque:s.brand||s.name,bonjour,signature:sig,client:cname(c)};
+    echeance:dFr(dueDate(f)),objet:f.subject||"",marque:s.brand||s.name,bonjour,signature:sig,client:cname(c),niveau:remLabel((f.reminders||[]).length+1)};
   const fill=t=>String(t||"").replace(/\{(\w+)\}/g,(x,k)=>k in v?v[k]:x);
-  return {to:(c.email||"").trim(),subject:fill(m.subject),body:fill(dv?m.bodyDevis:m.body).replace(/\s+$/,"")};
+  return {to:(c.email||"").trim(),subject:fill(rem?m.remSubject:m.subject),body:fill(rem?m.remBody:(dv?m.bodyDevis:m.body)).replace(/\s+$/,"")};
 }
 const isMobile=()=>/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)||(navigator.maxTouchPoints>1&&/Macintosh/.test(navigator.userAgent));
 /* Brouillon Outlook (.eml) : « X-Unsent: 1 » fait qu'Outlook l'ouvre comme un NOUVEAU mail à envoyer, PDF déjà joint */
@@ -516,12 +521,13 @@ async function makeEml(to,sub,body,blob,name){
   return new Blob([m],{type:"message/rfc822"});
 }
 function downloadBlob(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
-async function mailInv(f){
-  const c=client(f.client),t=mailText(f);
+async function mailInv(f,kind){
+  const rem=kind==="rappel",lvl=(f.reminders||[]).length+1;
+  const c=client(f.client),t=mailText(f,kind);
   const dlg=document.createElement("div");
   dlg.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:30;display:flex;align-items:center;justify-content:center;padding:12px";
   dlg.innerHTML=`<div class="card" style="width:100%;max-width:560px;max-height:92vh;overflow:auto">
-    <div class="row" style="margin-bottom:10px"><h2 style="margin:0">✉ Envoyer ${f.type==="devis"?"le devis":"la facture"} ${esc(f.no)}</h2><div class="sp"></div><button class="btn sm" id="m_x">✕</button></div>
+    <div class="row" style="margin-bottom:10px"><h2 style="margin:0">${rem?"⏰ "+remLabel(lvl)+" – facture "+esc(f.no):"✉ Envoyer "+(f.type==="devis"?"le devis":"la facture")+" "+esc(f.no)}</h2><div class="sp"></div><button class="btn sm" id="m_x">✕</button></div>
     <label class="f">À<input id="m_to" type="email" value="${esc(t.to)}" placeholder="adresse e-mail du client"></label>
     ${t.to?"":'<div class="muted" style="font-size:12px;color:var(--warn);margin-top:3px">Pas d\'e-mail sur la fiche client : tape-le ici, il sera enregistré sur sa fiche.</div>'}
     <label class="f" style="margin-top:8px">Objet<input id="m_sub" value="${esc(t.subject)}"></label>
@@ -555,9 +561,10 @@ async function mailInv(f){
     }
     /* suivi : e-mail du client, statut, journal */
     if(to&&!c.email&&c.id){c.email=to}
-    if(f.type==="facture"&&f.status==="brouillon")f.status="envoyee";
-    DB.activities.push({id:"a"+Date.now(),client:f.client,date:todayIso(),type:"Email",summary:(f.type==="devis"?"Devis ":"Facture ")+f.no+" envoyé(e) par e-mail"+(to?" à "+to:""),next:"",nextDate:""});
-    save();close();toast(isMobile()?(f.type==="facture"?"Facture marquée « envoyée »":"Noté dans le journal du client"):"Clique sur le mail téléchargé (en haut à droite) : Outlook l'ouvre avec le PDF joint");
+    if(rem){f.reminders=f.reminders||[];f.reminders.push({date:todayIso(),level:lvl,to})}
+    else if(f.type==="facture"&&f.status==="brouillon")f.status="envoyee";
+    DB.activities.push({id:"a"+Date.now(),client:f.client,date:todayIso(),type:"Email",summary:(rem?remLabel(lvl)+" envoyé pour la facture "+f.no:(f.type==="devis"?"Devis ":"Facture ")+f.no+" envoyé(e) par e-mail")+(to?" à "+to:""),next:"",nextDate:""});
+    save();close();toast(isMobile()?(rem?remLabel(lvl)+" noté sur la facture":f.type==="facture"?"Facture marquée « envoyée »":"Noté dans le journal du client"):"Clique sur le mail téléchargé (en haut à droite) : Outlook l'ouvre avec le PDF joint");
     if(typeof render==="function"&&(view==="list"||view==="client"||view==="home"))render();
   };
 }
@@ -569,7 +576,7 @@ function resetMain(){const m=$("#main"),n=m.cloneNode(false);m.replaceWith(n)}
 let view="home", cur=null, curClient=null, curLetter=null, filt={q:"",st:"",year:""}, cfilt={q:"",st:""};
 function go(v,arg){view=v;document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("on",b.dataset.v===v||(v==="edit"&&b.dataset.v==="list")||(v==="client"&&b.dataset.v==="clients")||(v==="letter"&&b.dataset.v==="letters")));render(arg);window.scrollTo(0,0)}
 $("#nav").onclick=e=>{const b=e.target.closest("button");if(b)go(b.dataset.v)};
-function render(arg){({home:vHome,list:vList,edit:vEdit,clients:vClients,client:vClient,letters:vLetters,letter:vLetter,settings:vSettings})[view](arg)}
+function render(arg){({home:vHome,list:vList,edit:vEdit,clients:vClients,client:vClient,letters:vLetters,letter:vLetter,compta:vCompta,settings:vSettings})[view](arg)}
 function syncBanner(){
   if(syncState==="conflict")return `<div class="banner">⚠ Les données ont été modifiées sur un autre appareil pendant que tu travaillais ici. <button class="btn pri sm" onclick="resolveConflict(false)">Recharger (garder l'autre appareil)</button><button class="btn sm" onclick="resolveConflict(true)">Garder ce que j'ai fait ici</button></div>`;
   if(syncState==="offline"||syncState==="error")return `<div class="banner">⚠ Pas de connexion : tes dernières modifications seront envoyées automatiquement dès que le réseau revient. Ne ferme pas l'app d'ici là.</div>`;
@@ -625,21 +632,27 @@ function vHome(){resetMain();
   const sum=(a,c="CHF")=>a.filter(f=>(f.cur||"CHF")===c).reduce((s,f)=>s+calc(f).total,0);
   const signed=DB.clients.filter(c=>c.status==="6 - Client signe").length;
   const todoRow=c=>`<div class="todo" data-c="${c.id}"><div class="d ${c.nextDate&&c.nextDate<t?"late":""}">${c.nextDate?dFr(c.nextDate):"sans date"}</div><div style="flex:1"><b>${esc(cname(c))}</b> – ${esc(c.nextAction)}</div>${stTag(c.status)}</div>`;
-  $("#main").innerHTML=syncBanner()+`
+  const dep=(DB.expenses||[]).filter(e=>e.date.startsWith(y)).reduce((a,e)=>a+(+e.amount||0),0);
+  const lastBk=DB.settings.lastBackup, bkDays=lastBk?Math.floor((new Date(t)-new Date(lastBk))/864e5):null;
+  const bkBanner=(bkDays===null||bkDays>30)?`<div class="banner">💾 ${bkDays===null?"Tu n'as pas encore téléchargé de copie de sécurité.":"Ta dernière copie de sécurité date de "+bkDays+" jours."} <button class="btn pri sm" id="hBk">Télécharger une copie</button></div>`:"";
+  $("#main").innerHTML=syncBanner()+bkBanner+`
    <div class="kpis">
-    <div class="card kpi"><div class="l">Facturé ${y}</div><div class="v">${money(sum(yr),"CHF")}</div>${sum(yr,"EUR")?`<div class="muted">+ ${money(sum(yr,"EUR"),"EUR")}</div>`:""}</div>
-    <div class="card kpi"><div class="l">À encaisser (${open.length})</div><div class="v">${money(sum(open),"CHF")}</div>${sum(open,"EUR")?`<div class="muted">+ ${money(sum(open,"EUR"),"EUR")}</div>`:""}</div>
-    <div class="card kpi"><div class="l">Factures en retard</div><div class="v" style="color:${late.length?"var(--bad)":"inherit"}">${late.length}</div></div>
-    <div class="card kpi"><div class="l">Clients / prospects</div><div class="v">${signed} / ${DB.clients.length}</div></div>
+    <div class="card kpi" data-go="list"><div class="l">Facturé ${y}</div><div class="v">${money(sum(yr),"CHF")}</div>${sum(yr,"EUR")?`<div class="muted">+ ${money(sum(yr,"EUR"),"EUR")}</div>`:""}</div>
+    <div class="card kpi" data-go="list"><div class="l">À encaisser (${open.length})</div><div class="v">${money(sum(open),"CHF")}</div><div class="muted" style="color:${late.length?"var(--bad)":"inherit"}">${late.length?late.length+" en retard":"aucun retard"}</div></div>
+    <div class="card kpi" data-go="compta"><div class="l">Dépenses ${y}</div><div class="v">${money(dep,"CHF")}</div><div class="muted">${signed} clients signés / ${DB.clients.length} fiches</div></div>
+    <div class="card kpi" data-go="compta"><div class="l">Résultat ${y} (estimé)</div><div class="v" style="color:${sum(yr)-dep<0?"var(--bad)":"var(--ok)"}">${money(sum(yr)-dep,"CHF")}</div><div class="muted">facturé CHF − dépenses</div></div>
    </div>
    <div class="cols">
     <div class="card"><div class="row"><h3 style="margin:0">À faire (14 prochains jours et en retard)</h3><div class="sp"></div><button class="btn sm" id="hNewC">+ Client</button><button class="btn sm pri" id="hNewF">+ Facture</button></div>
      ${dated.map(todoRow).join("")||'<p class="muted">Rien de prévu. Ajoute une « prochaine action » avec une date sur une fiche client.</p>'}
      ${undated.length?`<details><summary>${undated.length} action(s) sans date</summary>${undated.map(todoRow).join("")}</details>`:""}</div>
     <div class="card"><h3>Factures à encaisser</h3>
-     ${open.sort((a,b)=>a.date.localeCompare(b.date)).map(f=>`<div class="todo" data-f="${f.id}"><div class="d ${isLate(f)?"late":""}">${dFr(dueDate(f))}</div><div style="flex:1">${esc(cname(client(f.client)))} <span class="muted">· ${esc(f.no)}</span></div><b>${money(calc(f).total,f.cur)}</b></div>`).join("")||'<p class="muted">Tout est payé 👍</p>'}</div>
+     ${open.sort((a,b)=>a.date.localeCompare(b.date)).map(f=>`<div class="todo" data-f="${f.id}"><div class="d ${isLate(f)?"late":""}">${dFr(dueDate(f))}</div><div style="flex:1">${esc(cname(client(f.client)))} <span class="muted">· ${esc(f.no)}</span></div><b>${money(calc(f).total,f.cur)}</b>${isLate(f)?` <button class="btn sm" data-rem="${f.id}" title="Envoyer un rappel de paiement">⏰</button>`:""}</div>`).join("")||'<p class="muted">Tout est payé 👍</p>'}</div>
    </div>`;
-  $("#main").onclick=e=>{const a=e.target.closest("[data-c]"),b=e.target.closest("[data-f]");if(a){curClient=a.dataset.c;go("client")}if(b){cur=b.dataset.f;go("edit")}};
+  $("#main").onclick=e=>{const r=e.target.closest("[data-rem]");if(r){mailInv(DB.invoices.find(x=>x.id===r.dataset.rem),"rappel");return}
+    const g=e.target.closest("[data-go]");if(g){go(g.dataset.go);return}
+    const a=e.target.closest("[data-c]"),b=e.target.closest("[data-f]");if(a){curClient=a.dataset.c;go("client")}if(b){cur=b.dataset.f;go("edit")}};
+  if($("#hBk"))$("#hBk").onclick=e=>{e.stopPropagation();exportBackup()};
   $("#hNewC").onclick=e=>{e.stopPropagation();curClient=null;go("client")};
   $("#hNewF").onclick=e=>{e.stopPropagation();cur=null;go("edit")};
 }
@@ -661,7 +674,7 @@ function vList(){resetMain();
    </div>
    <div class="card" style="padding:0;overflow:auto"><table class="list"><thead><tr><th>Date</th><th>N°</th><th>Client</th><th>Objet</th><th class="r">Montant</th><th>Statut</th><th></th></tr></thead><tbody>
    ${shown.map(f=>`<tr data-id="${f.id}"><td>${dFr(f.date)}</td><td>${esc(f.no)}</td><td>${esc(cname(client(f.client)))}</td><td>${esc(f.subject)}</td><td class="r">${money(calc(f).total,f.cur||"CHF")}</td><td>${statusTag(f)}</td>
-     <td class="r">${f.type==="facture"&&f.status!=="payee"?`<button class="btn sm" data-a="paid">Payée</button> `:""}${f.type==="devis"?`<button class="btn sm" data-a="conv">→ Facture</button> `:""}<button class="btn sm" data-a="print" title="Imprimer ou enregistrer en PDF">🖨 Imprimer</button> <button class="btn sm" data-a="mail" title="Envoyer par e-mail">✉ E-mail</button> <button class="btn sm" data-a="dup" title="Créer une nouvelle facture à partir de celle-ci">Copier</button></td></tr>`).join("")||`<tr><td colspan="7" class="muted" style="text-align:center;padding:30px">Aucune facture</td></tr>`}
+     <td class="r">${f.type==="facture"&&f.status!=="payee"?`<button class="btn sm" data-a="paid">Payée</button> `:""}${f.type==="devis"?`<button class="btn sm" data-a="conv">→ Facture</button> `:""}<button class="btn sm" data-a="print" title="Imprimer ou enregistrer en PDF">🖨 Imprimer</button> <button class="btn sm" data-a="mail" title="Envoyer par e-mail">✉ E-mail</button>${isLate(f)?` <button class="btn sm" data-a="remind" title="Envoyer un rappel de paiement" style="color:var(--bad)">⏰ Relancer</button>`:""} <button class="btn sm" data-a="dup" title="Créer une nouvelle facture à partir de celle-ci">Copier</button></td></tr>`).join("")||`<tr><td colspan="7" class="muted" style="text-align:center;padding:30px">Aucune facture</td></tr>`}
    </tbody></table></div>`;
   $("#st").value=filt.st;$("#yr").value=filt.year;
   $("#q").oninput=e=>{filt.q=e.target.value;const p=e.target.selectionStart;vList();const q=$("#q");q.focus();q.setSelectionRange(p,p)};
@@ -674,6 +687,7 @@ function invAction(f,a,back){
   if(a==="edit"){cur=f.id;go("edit")}
   if(a==="print")printInv(f);
   if(a==="mail")mailInv(f);
+  if(a==="remind")mailInv(f,"rappel");
   if(a==="paid"){f.status="payee";f.paidOn=todayIso();save();back();toast("Facture "+f.no+" marquée payée")}
   if(a==="dup"||a==="conv"){const n=JSON.parse(JSON.stringify(f));n.id="f"+Date.now();n.date=todayIso();n.status="brouillon";n.type="facture";delete n.src;delete n.paidOn;n.no=nextNo(n);DB.invoices.push(n);save();cur=n.id;go("edit");toast(a==="conv"?"Facture créée à partir du devis":"Copie créée : modifie-la puis enregistre")}
 }
@@ -921,6 +935,190 @@ function vLetter(clientId){resetMain();
   if(ex)$("#l_del").onclick=()=>{if(confirm("Supprimer cette lettre ?")){DB.letters=DB.letters.filter(x=>x.id!==l.id);save();go("letters")}};
 }
 
+/* ================= Compta : dépenses, justificatifs, résultat ================= */
+const L_EXP=["Véhicule & carburant","Frais kilométriques","Déplacements & transports","Repas d'affaires","Téléphone & internet","Informatique & matériel","Logiciels & abonnements","Bureau & loyer","Fournitures de bureau","Assurances professionnelles","Formation & documentation","Publicité & marketing","Cotisations & taxes","Frais bancaires","Honoraires & sous-traitance","Autres"];
+const BUCKET="justificatifs", KM="Frais kilométriques";
+const MOIS=["J","F","M","A","M","J","J","A","S","O","N","D"];
+const exps=()=>DB.expenses||(DB.expenses=[]);
+function exportBackup(){
+  const b=new Blob([JSON.stringify(DB,null,1)],{type:"application/json"});downloadBlob(b,"Marotta-copie-"+todayIso()+".json");
+  DB.settings.lastBackup=todayIso();save();toast("Copie téléchargée : range-la dans OneDrive (App Factures)");if(view==="home")render();
+}
+/* les photos sont réduites (max 1800 px) avant l'envoi : lisibles, mais légères */
+async function compressImage(file){
+  if(!/^image\/(jpeg|png|webp)$/.test(file.type))return file;
+  const url=URL.createObjectURL(file);
+  try{
+    const img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=url});
+    const sc=Math.min(1,1800/Math.max(img.width,img.height));
+    if(sc===1&&file.size<1.5e6)return file;
+    const cv=document.createElement("canvas");cv.width=Math.round(img.width*sc);cv.height=Math.round(img.height*sc);
+    const g=cv.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,cv.width,cv.height);g.drawImage(img,0,0,cv.width,cv.height);
+    const blob=await new Promise(r=>cv.toBlob(r,"image/jpeg",0.85));
+    return new File([blob],file.name.replace(/\.\w+$/,"")+".jpg",{type:"image/jpeg"});
+  }finally{URL.revokeObjectURL(url)}
+}
+async function uploadProof(e,file){
+  file=await compressImage(file);
+  if(file.size>10*1024*1024)throw new Error("fichier trop lourd (max 10 Mo)");
+  const ext=((file.name.split(".").pop()||"bin").toLowerCase().replace(/[^a-z0-9]/g,""))||"bin";
+  const path=`${uid}/${e.date.slice(0,4)}/${e.id}-${Date.now()}.${ext}`;
+  const {error}=await sb.storage.from(BUCKET).upload(path,file,{contentType:file.type||"application/octet-stream",upsert:true});
+  if(error)throw error;
+  return {path,name:file.name,type:file.type,size:file.size};
+}
+async function openProof(p){
+  const w=window.open("","_blank");
+  try{const {data,error}=await sb.storage.from(BUCKET).createSignedUrl(p.path,300);if(error)throw error;
+    if(w)w.location=data.signedUrl;else location.href=data.signedUrl}
+  catch(err){if(w)w.close();toast(storageMsg(err))}
+}
+async function removeProof(p){if(!p)return;try{await sb.storage.from(BUCKET).remove([p.path])}catch(e){}}
+function storageMsg(err){const m=String((err&&err.message)||err||"");
+  return /bucket|not found|row-level|policy|security|unauthorized|403|404/i.test(m)?"Le stockage des justificatifs n'est pas encore activé (Paramètres → Justificatifs).":"Justificatif : "+m}
+
+function expenseDialog(e0,kind){
+  const s=DB.settings,isNew=!e0,rate=+s.kmRate||0.7;
+  const e=e0?JSON.parse(JSON.stringify(e0)):{id:"e"+Date.now(),date:todayIso(),supplier:"",cat:kind==="km"?KM:"",amount:"",pay:"pro",note:"",file:null,km:"",trip:""};
+  let newFile=null,dropFile=false;
+  const dlg=document.createElement("div");
+  dlg.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:30;display:flex;align-items:center;justify-content:center;padding:12px";
+  dlg.innerHTML=`<div class="card" style="width:100%;max-width:520px;max-height:92vh;overflow:auto">
+    <div class="row" style="margin-bottom:10px"><h2 style="margin:0">${isNew?(kind==="km"?"🚗 Frais kilométriques":"🧾 Nouvelle dépense"):"Dépense"}</h2><div class="sp"></div><button class="btn sm" id="x_x">✕</button></div>
+    <div class="grid2"><label class="f">Date<input type="date" id="x_date" value="${esc(e.date)}"></label>
+     <label class="f">Catégorie<select id="x_cat"><option value="">— choisir —</option>${L_EXP.map(c=>`<option ${c===e.cat?"selected":""}>${esc(c)}</option>`).join("")}</select></label></div>
+    <div id="x_kmBox" style="margin-top:10px"><div class="grid2"><label class="f">Trajet<input id="x_trip" value="${esc(e.trip||"")}" placeholder="ex. Orvin → Bienne → Orvin (client X)"></label>
+     <label class="f">Kilomètres<input id="x_km" type="number" step="1" min="0" value="${esc(e.km||"")}"></label></div>
+     <div class="muted" style="font-size:12px;margin-top:4px">Taux : ${numFr(rate)} CHF/km (modifiable dans Paramètres). Pas de justificatif nécessaire, note bien le trajet.</div></div>
+    <div class="grid2" style="margin-top:10px"><label class="f">Fournisseur / lieu<input id="x_sup" value="${esc(e.supplier)}" placeholder="ex. Swisscom, Coop, CFF…"></label>
+     <label class="f">Montant (CHF, TTC)<input id="x_amt" type="number" step="0.05" min="0" value="${esc(e.amount)}"></label></div>
+    <label class="f" style="margin-top:10px">Payé avec<select id="x_pay"><option value="pro">Compte professionnel</option><option value="prive">Argent privé (à me rembourser)</option></select></label>
+    <label class="f" style="margin-top:10px">Note<input id="x_note" value="${esc(e.note)}" placeholder="facultatif"></label>
+    <div style="margin-top:12px"><div class="f" style="font-size:12px;color:var(--muted)">Justificatif (photo du ticket ou PDF)</div>
+     <div class="row" style="margin-top:4px" id="x_fileRow"></div>
+     <input type="file" id="x_file" accept="image/*,application/pdf" hidden></div>
+    <div class="muted" id="x_info" style="font-size:12px;margin-top:8px"></div>
+    <div class="row" style="margin-top:12px"><button class="btn pri" id="x_save">Enregistrer</button>${isNew?"":'<button class="btn danger" id="x_del">Supprimer</button>'}<div class="sp"></div><button class="btn" id="x_cancel">Annuler</button></div></div>`;
+  document.body.appendChild(dlg);
+  const $d=s=>dlg.querySelector(s);
+  $d("#x_pay").value=e.pay||"pro";
+  const close=()=>dlg.remove();
+  $d("#x_x").onclick=$d("#x_cancel").onclick=close;
+  const isKm=()=>$d("#x_cat").value===KM;
+  const sync=()=>{$d("#x_kmBox").style.display=isKm()?"":"none";
+    if(isKm()){const km=+$d("#x_km").value||0;$d("#x_amt").value=km?(Math.round(km*rate*20)/20).toFixed(2):"";$d("#x_amt").readOnly=true;if(!$d("#x_sup").value)$d("#x_sup").value="Véhicule privé"}
+    else $d("#x_amt").readOnly=false};
+  const drawFile=()=>{const r=$d("#x_fileRow");
+    const cur=newFile?{name:newFile.name,local:true}:(!dropFile&&e.file?e.file:null);
+    r.innerHTML=cur?`<span class="tag payee" style="max-width:240px;overflow:hidden;text-overflow:ellipsis">📎 ${esc(cur.name)}</span>${cur.local?"":'<button class="btn sm" id="x_view">Voir</button>'}<button class="btn sm" id="x_rm">Retirer</button>`
+      :`<button class="btn sm pri" id="x_pick">📷 Photo / fichier</button><span class="muted" style="font-size:12px">${isKm()?"facultatif":"recommandé pour la compta"}</span>`;
+    if($d("#x_pick"))$d("#x_pick").onclick=()=>$d("#x_file").click();
+    if($d("#x_view"))$d("#x_view").onclick=()=>openProof(e.file);
+    if($d("#x_rm"))$d("#x_rm").onclick=()=>{if(newFile)newFile=null;else dropFile=true;drawFile()}};
+  $d("#x_file").onchange=ev=>{const f=ev.target.files[0];if(f){newFile=f;drawFile()}ev.target.value=""};
+  $d("#x_cat").onchange=()=>{sync();drawFile()};$d("#x_km").oninput=sync;
+  sync();drawFile();
+  if(isNew&&kind!=="km")setTimeout(()=>$d("#x_sup").focus(),50);
+  $d("#x_save").onclick=async()=>{
+    e.date=$d("#x_date").value||todayIso();e.cat=$d("#x_cat").value;e.supplier=$d("#x_sup").value.trim();e.amount=r2(+$d("#x_amt").value||0);
+    e.pay=$d("#x_pay").value;e.note=$d("#x_note").value.trim();e.trip=isKm()?$d("#x_trip").value.trim():"";e.km=isKm()?(+$d("#x_km").value||0):"";
+    if(!e.cat){toast("Choisis une catégorie");return}
+    if(!(e.amount>0)){toast(isKm()?"Indique les kilomètres":"Indique le montant");return}
+    const btn=$d("#x_save");btn.disabled=true;
+    try{
+      if(newFile){$d("#x_info").textContent="⏳ Envoi du justificatif…";const old=e.file;e.file=await uploadProof(e,newFile);if(old)removeProof(old)}
+      else if(dropFile&&e.file){removeProof(e.file);e.file=null}
+    }catch(err){btn.disabled=false;$d("#x_info").textContent="⚠ "+storageMsg(err)+" La dépense n'est pas enregistrée.";return}
+    const i=exps().findIndex(x=>x.id===e.id);if(i>=0)DB.expenses[i]=e;else DB.expenses.push(e);
+    save();close();toast(isNew?"Dépense ajoutée":"Dépense modifiée");if(view==="compta"||view==="home")render();
+  };
+  if($d("#x_del"))$d("#x_del").onclick=()=>{if(!confirm("Supprimer cette dépense"+(e.file?" et son justificatif":"")+" ?"))return;
+    removeProof(e0.file);DB.expenses=exps().filter(x=>x.id!==e.id);save();close();toast("Dépense supprimée");render()};
+}
+
+let cYear=null, cCat="";
+function comptaData(y){
+  const inv=DB.invoices.filter(f=>f.type==="facture"&&f.status!=="brouillon"&&f.date.startsWith(y));
+  const tot=f=>calc(f).total, chf=inv.filter(f=>(f.cur||"CHF")==="CHF"), eur=inv.filter(f=>f.cur==="EUR");
+  const ex=exps().filter(e=>e.date.startsWith(y)).sort((a,b)=>b.date.localeCompare(a.date));
+  const rev=chf.reduce((a,f)=>a+tot(f),0), paid=chf.filter(f=>f.status==="payee").reduce((a,f)=>a+tot(f),0);
+  const dep=ex.reduce((a,e)=>a+(+e.amount||0),0);
+  const cats=L_EXP.map(c=>({c,v:ex.filter(e=>e.cat===c).reduce((a,e)=>a+(+e.amount||0),0),n:ex.filter(e=>e.cat===c).length})).filter(x=>x.n).sort((a,b)=>b.v-a.v);
+  const months=MOIS.map((m,i)=>{const mm=y+"-"+String(i+1).padStart(2,"0");return {m,r:chf.filter(f=>f.date.startsWith(mm)).reduce((a,f)=>a+tot(f),0),d:ex.filter(e=>e.date.startsWith(mm)).reduce((a,e)=>a+(+e.amount||0),0)}});
+  return {inv,chf,eur,ex,rev,revEur:eur.reduce((a,f)=>a+tot(f),0),paid,dep,res:rev-dep,cats,months,noProof:ex.filter(e=>!e.file&&e.cat!==KM).length,privé:ex.filter(e=>e.pay==="prive").reduce((a,e)=>a+(+e.amount||0),0)};
+}
+function vCompta(){resetMain();
+  const years=[...new Set([todayIso().slice(0,4),...DB.invoices.map(f=>f.date.slice(0,4)),...exps().map(e=>e.date.slice(0,4))])].sort().reverse();
+  const y=cYear&&years.includes(cYear)?cYear:years[0];
+  const D=comptaData(y);
+  const max=Math.max(1,...D.months.flatMap(m=>[m.r,m.d]));
+  const list=D.ex.filter(e=>!cCat||e.cat===cCat);
+  $("#main").innerHTML=syncBanner()+`
+   <div class="filters"><h2 style="margin:0">Comptabilité</h2><select id="cy" style="max-width:120px">${years.map(x=>`<option ${x===y?"selected":""}>${x}</option>`).join("")}</select>
+    <div class="sp"></div><button class="btn" id="cKm">🚗 Frais km</button><button class="btn pri" id="cNew">+ Dépense</button></div>
+   <div class="kpis">
+    <div class="card kpi"><div class="l">Recettes ${y} (facturé)</div><div class="v">${money(D.rev,"CHF")}</div><div class="muted">dont encaissé ${money(D.paid,"CHF")}${D.revEur?" · + "+money(D.revEur,"EUR"):""}</div></div>
+    <div class="card kpi"><div class="l">Dépenses ${y}</div><div class="v">${money(D.dep,"CHF")}</div><div class="muted">${D.ex.length} pièce(s)${D.privé?" · "+money(D.privé,"CHF")+" payés en privé":""}</div></div>
+    <div class="card kpi"><div class="l">Résultat ${y}</div><div class="v" style="color:${D.res<0?"var(--bad)":"var(--ok)"}">${money(D.res,"CHF")}</div><div class="muted">recettes CHF − dépenses</div></div>
+    <div class="card kpi"><div class="l">Justificatifs manquants</div><div class="v" style="color:${D.noProof?"var(--warn)":"var(--ok)"}">${D.noProof}</div><div class="muted">${D.noProof?"à ajouter avant le bouclement":"tout est en ordre 👍"}</div></div>
+   </div>
+   <div class="cols">
+    <div class="card"><div class="row"><h3 style="margin:0">Mois par mois</h3><div class="sp"></div><span class="muted" style="font-size:12px"><span style="display:inline-block;width:10px;height:10px;background:var(--accent-d);border-radius:2px"></span> recettes <span style="display:inline-block;width:10px;height:10px;background:#f59e0b;border-radius:2px;margin-left:8px"></span> dépenses</span></div>
+     <div style="display:grid;grid-template-columns:repeat(12,1fr);gap:4px;align-items:end;height:150px;margin-top:12px">
+      ${D.months.map(m=>`<div style="display:flex;gap:2px;align-items:flex-end;height:100%" title="${m.m} · recettes ${money(m.r,"CHF")} · dépenses ${money(m.d,"CHF")}"><div style="flex:1;background:var(--accent-d);border-radius:3px 3px 0 0;height:${m.r/max*100}%;min-height:${m.r?2:0}px"></div><div style="flex:1;background:#f59e0b;border-radius:3px 3px 0 0;height:${m.d/max*100}%;min-height:${m.d?2:0}px"></div></div>`).join("")}
+     </div>
+     <div style="display:grid;grid-template-columns:repeat(12,1fr);gap:4px;text-align:center;font-size:11px;color:var(--muted);margin-top:4px">${D.months.map(m=>`<div>${m.m}</div>`).join("")}</div></div>
+    <div class="card"><h3>Dépenses par catégorie</h3>
+     ${D.cats.map(c=>`<div class="todo" data-cat="${esc(c.c)}" style="${cCat===c.c?"background:#eef2ff;":""}"><div style="flex:1">${esc(c.c)} <span class="muted">(${c.n})</span></div><b>${money(c.v,"CHF")}</b></div>`).join("")||'<p class="muted">Aucune dépense pour cette année.</p>'}
+     ${cCat?'<button class="btn sm" id="cAll" style="margin-top:8px">Afficher toutes les catégories</button>':""}</div>
+   </div>
+   <div class="card" style="padding:0;overflow:auto;margin-top:16px"><table class="list"><thead><tr><th>Date</th><th>Fournisseur</th><th>Catégorie</th><th class="r">Montant</th><th>Pièce</th></tr></thead><tbody>
+    ${list.map(e=>`<tr data-id="${e.id}"><td>${dFr(e.date)}</td><td>${esc(e.supplier||"–")}${e.trip?`<div class="muted" style="font-size:12px">${esc(e.trip)} · ${e.km} km</div>`:e.note?`<div class="muted" style="font-size:12px">${esc(e.note)}</div>`:""}</td><td>${esc(e.cat)}${e.pay==="prive"?' <span class="tag envoyee">privé</span>':""}</td><td class="r">${money(e.amount,"CHF")}</td><td>${e.file?'<button class="btn sm" data-proof="1">📎 Voir</button>':e.cat===KM?'<span class="muted">–</span>':'<span class="tag retard">manquant</span>'}</td></tr>`).join("")||`<tr><td colspan="5" class="muted" style="text-align:center;padding:30px">Aucune dépense${cCat?" dans cette catégorie":""}. Clique sur « + Dépense » pour commencer.</td></tr>`}
+   </tbody></table></div>
+   <div class="card" style="margin-top:16px"><h3>Bouclement & fiduciaire</h3>
+    <p class="muted" style="margin-top:0">Pour ta déclaration d'impôt d'indépendant ou ta fiduciaire : un récapitulatif imprimable et un journal à ouvrir dans Excel. Les justificatifs restent consultables ici (📎).</p>
+    <div class="row"><button class="btn" id="cRep">🖨 Récapitulatif ${y}</button><button class="btn" id="cCsv">⬇ Journal ${y} (Excel)</button></div></div>`;
+  $("#cy").onchange=ev=>{cYear=ev.target.value;cCat="";vCompta()};
+  $("#cNew").onclick=()=>expenseDialog(null);
+  $("#cKm").onclick=()=>expenseDialog(null,"km");
+  if($("#cAll"))$("#cAll").onclick=()=>{cCat="";vCompta()};
+  $("#main").onclick=ev=>{const c=ev.target.closest("[data-cat]");if(c){cCat=cCat===c.dataset.cat?"":c.dataset.cat;vCompta();return}
+    const tr=ev.target.closest("tr[data-id]");if(!tr)return;const e=exps().find(x=>x.id===tr.dataset.id);
+    if(ev.target.closest("[data-proof]")){openProof(e.file);return}expenseDialog(e)};
+  $("#cRep").onclick=()=>printPages(reportHTML(y,D),"Récapitulatif "+y+" - "+(DB.settings.brand||DB.settings.name));
+  $("#cCsv").onclick=()=>exportCsv(y,D);
+}
+function reportHTML(y,D){
+  const s=DB.settings,row=(a,b,st="")=>`<tr style="${st}"><td style="padding:1.5mm 0">${a}</td><td style="text-align:right;padding:1.5mm 0">${b}</td></tr>`;
+  return `<div class="page"><div style="position:absolute;left:20mm;right:20mm;top:18mm">
+   <img src="logo.png" style="height:13mm"><div style="float:right;text-align:right;font-size:9pt">${esc(s.brand||s.name)}<br>${esc(s.name)}<br>${esc(s.street+" "+s.nr)}, ${esc(s.zip+" "+s.city)}</div>
+   <h1 style="font-size:18pt;color:#595959;font-weight:normal;margin:14mm 0 2mm">Récapitulatif comptable ${y}</h1>
+   <div style="font-size:9pt;color:#777;margin-bottom:8mm">Établi le ${dFr(todayIso())} · comptabilité recettes / dépenses (factures émises, hors brouillons)</div>
+   <table style="width:100%;border-collapse:collapse;font-size:11pt">
+    ${row("<b>Recettes (factures émises en CHF)</b>","<b>"+money(D.rev,"CHF")+"</b>","border-bottom:1pt solid #000")}
+    ${row("dont encaissées",money(D.paid,"CHF"))}${row("dont en attente de paiement",money(D.rev-D.paid,"CHF"))}
+    ${D.revEur?row("Recettes en euros (non converties)",money(D.revEur,"EUR")):""}
+    <tr><td colspan="2" style="height:6mm"></td></tr>
+    ${row("<b>Dépenses</b>","<b>"+money(D.dep,"CHF")+"</b>","border-bottom:1pt solid #000")}
+    ${D.cats.map(c=>row(esc(c.c)+` <span style="color:#777">(${c.n})</span>`,money(c.v,"CHF"))).join("")||row("Aucune dépense","")}
+    <tr><td colspan="2" style="height:6mm"></td></tr>
+    ${row("<b>Résultat (recettes CHF − dépenses)</b>","<b>"+money(D.res,"CHF")+"</b>","border-top:1.5pt solid #000;border-bottom:1.5pt solid #000;font-size:12pt")}
+   </table>
+   <div style="margin-top:10mm;font-size:9pt;color:#555">Pièces : ${D.ex.length} dépense(s), dont ${D.noProof} sans justificatif${D.privé?" · "+money(D.privé,"CHF")+" payés avec de l'argent privé":""}.<br>Le détail ligne par ligne est dans le journal ${y} (fichier Excel).</div>
+  </div></div>`;
+}
+function exportCsv(y,D){
+  const q=v=>{v=String(v??"");return /[;"\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
+  const n=v=>(+v||0).toFixed(2);
+  const rows=[["Date","Type","Pièce","Tiers","Catégorie / objet","Description","Montant","Monnaie","Statut / payé avec","Justificatif"]];
+  D.inv.slice().sort((a,b)=>a.date.localeCompare(b.date)).forEach(f=>rows.push([dFr(f.date),"Recette","Facture "+f.no,cname(client(f.client)),f.subject,"",n(calc(f).total),f.cur||"CHF",f.status==="payee"?"payée"+(f.paidOn?" le "+dFr(f.paidOn):""):"à encaisser","facture émise"]));
+  D.ex.slice().sort((a,b)=>a.date.localeCompare(b.date)).forEach(e=>rows.push([dFr(e.date),"Dépense","",e.supplier,e.cat,e.trip?e.trip+" ("+e.km+" km)":e.note,"-"+n(e.amount),"CHF",e.pay==="prive"?"argent privé":"compte pro",e.file?"oui":(e.cat===KM?"non requis":"MANQUANT")]));
+  rows.push([]);rows.push(["","","","","","Total recettes CHF",n(D.rev)]);rows.push(["","","","","","Total dépenses",n(-D.dep)]);rows.push(["","","","","","Résultat",n(D.res)]);
+  const csv="﻿"+rows.map(r=>r.map(q).join(";")).join("\r\n");
+  downloadBlob(new Blob([csv],{type:"text/csv;charset=utf-8"}),"Journal comptable "+y+" - "+(DB.settings.brand||DB.settings.name)+".csv");
+  toast("Journal téléchargé : il s'ouvre dans Excel");
+}
+
 /* ================= Paramètres ================= */
 function vSettings(){resetMain();
   const s=DB.settings;
@@ -929,6 +1127,8 @@ function vSettings(){resetMain();
    <div class="card"><h2>Compte</h2>
     <p>Tes données sont enregistrées en ligne dans ta base privée : chaque modification est envoyée automatiquement et visible sur tous tes appareils (PC, iPhone).</p>
     <div class="row"><button class="btn" onclick="logout()">Se déconnecter</button></div></div>
+   <div class="card"><h2>Justificatifs (photos et PDF des dépenses)</h2>
+    <p class="muted" style="margin-top:0">Les justificatifs sont stockés dans ton espace privé Supabase : toi seul peux les voir. <span id="s_stState">⏳ Vérification…</span></p></div>
    <div class="card"><h2>Mes coordonnées</h2><div class="grid3">${F("brand","Nom commercial")}${F("name","Nom")}${F("title","Titre")}${F("street","Rue")}${F("nr","N°")}${F("zip","NPA")}${F("city","Localité")}${F("phone","Téléphone")}${F("email","E-mail")}${F("web","Site web")}</div>
     <label class="f" style="margin-top:10px">Pied de page (factures et lettres)<input id="s_footer" value="${esc(s.footer)}"></label>
     <h3 style="margin-top:16px">Banque</h3><div class="grid4">${F("bank","Banque")}${F("iban","IBAN")}${F("bic","BIC")}${F("clearing","Clearing")}</div>
@@ -942,6 +1142,9 @@ function vSettings(){resetMain();
     <label class="f">Objet<input id="s_mSub" value="${esc((s.mail||{}).subject||MAIL_DEF.subject)}"></label>
     <label class="f" style="margin-top:8px">Texte pour une facture<textarea id="s_mBody" rows="8">${esc((s.mail||{}).body||MAIL_DEF.body)}</textarea></label>
     <label class="f" style="margin-top:8px">Texte pour un devis<textarea id="s_mDev" rows="6">${esc((s.mail||{}).bodyDevis||MAIL_DEF.bodyDevis)}</textarea></label>
+    <label class="f" style="margin-top:8px">Objet d'un rappel de paiement ({niveau} = « Rappel », « 2e rappel »…)<input id="s_mRemS" value="${esc((s.mail||{}).remSubject||MAIL_DEF.remSubject)}"></label>
+    <label class="f" style="margin-top:8px">Texte d'un rappel de paiement<textarea id="s_mRem" rows="7">${esc((s.mail||{}).remBody||MAIL_DEF.remBody)}</textarea></label>
+    <label class="f" style="margin-top:8px;max-width:260px">Frais kilométriques (CHF par km)<input id="s_kmRate" type="number" step="0.05" value="${esc(s.kmRate||0.7)}"></label>
     <label class="row" style="margin-top:8px;font-size:13px"><input type="checkbox" id="s_mSig" ${s.mailSig?"checked":""}> Ajouter ma signature en texte simple à la place de {signature}. Laisse décoché si Outlook ajoute déjà ta signature.</label>
     <h3 style="margin-top:16px">Enveloppe à fenêtre (C5, feuille pliée en deux)</h3><div class="grid3">${F("addrX","Adresse : depuis la gauche (mm)","number")}${F("addrY","Adresse : depuis le haut (mm)","number")}<div style="align-self:end"><button class="btn" id="s_test">Imprimer une page test</button></div></div>
     <div class="row" style="margin-top:16px"><button class="btn pri" id="s_save">Enregistrer</button></div></div>
@@ -951,10 +1154,14 @@ function vSettings(){resetMain();
   $("#s_feeMode").value=s.feeMode;$("#s_qr").value=s.qr?"1":"0";
   const readS=()=>{["brand","name","title","street","nr","zip","city","phone","email","web","bank","iban","bic","clearing","text","footer"].forEach(k=>s[k]=$("#s_"+k).value.trim());
     ["rate","feePct","feeFixed","delay","addrX","addrY"].forEach(k=>s[k]=+$("#s_"+k).value||0);s.feeMode=$("#s_feeMode").value;s.qr=$("#s_qr").value==="1";
-    s.mail={subject:$("#s_mSub").value,body:$("#s_mBody").value,bodyDevis:$("#s_mDev").value};s.mailSig=$("#s_mSig").checked};
+    s.mail={subject:$("#s_mSub").value,body:$("#s_mBody").value,bodyDevis:$("#s_mDev").value,remSubject:$("#s_mRemS").value,remBody:$("#s_mRem").value};s.mailSig=$("#s_mSig").checked;
+    s.kmRate=+$("#s_kmRate").value||0.7};
   $("#s_save").onclick=()=>{readS();save();toast("Paramètres enregistrés")};
   $("#s_test").onclick=()=>{readS();save();printPages(testPageHTML(),"Page test enveloppe")};
-  $("#bExport").onclick=()=>{const b=new Blob([JSON.stringify(DB,null,1)],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="Marotta-copie-"+todayIso()+".json";a.click()};
+  $("#bExport").onclick=()=>exportBackup();
+  (async()=>{const el=$("#s_stState");if(!el)return;
+    try{const {error}=await sb.storage.from(BUCKET).list(uid,{limit:1});if(error)throw error;el.innerHTML='<b style="color:var(--ok)">● Stockage activé.</b>'}
+    catch(e){el.innerHTML='<b style="color:var(--warn)">⚠ Stockage pas encore activé</b> : demande à Claude le texte SQL à coller dans Supabase.'}})();
   $("#bImport").onclick=()=>$("#fImport").click();
   $("#fImport").onchange=e=>{const file=e.target.files[0];if(!file)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d.invoices||!d.clients)throw 0;if(confirm("Remplacer les données actuelles par cette copie ("+d.clients.length+" clients, "+d.invoices.length+" factures) ?")){DB=d;addDefaults(DB);save();go("home");toast("Copie rechargée")}}catch(x){toast("Fichier invalide")}};r.readAsText(file);e.target.value=""};
 }
