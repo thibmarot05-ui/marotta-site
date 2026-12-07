@@ -253,7 +253,7 @@ const DEFAULT_INV_TPL=[
    lines:[{d:"Déclaration d'impôt {annee} – forfait de base",q:1,p:150}],
    text:"Voici la facture de mes honoraires pour le mandat accompli de remplir votre déclaration d'impôt {annee}. Je vous prie de bien vouloir vous acquitter de cette facture dans un délai de {delai} jours.\n\nEn vous remerciant d'avance, veuillez agréer, {politesse}, mes meilleures salutations."}
 ];
-function addDefaults(d){d.templates=d.templates||[];d.expenses=d.expenses||[];
+function addDefaults(d){d.templates=d.templates||[];d.expenses=d.expenses||[];d.privates=d.privates||[];
   d.invTemplates=d.invTemplates||[];DEFAULT_INV_TPL.forEach(t=>{if(!d.invTemplates.some(x=>x.id===t.id))d.invTemplates.push(JSON.parse(JSON.stringify(t)))});
   /* nouveau tarif horaire 150 CHF (appliqué une seule fois si l'ancien tarif 130 était encore en place) */
   if(d.settings&&!d.settings.rateV150){if(+d.settings.rate===130)d.settings.rate=150;d.settings.rateV150=true}
@@ -1045,7 +1045,29 @@ function comptaData(y){
   const dep=ex.reduce((a,e)=>a+(+e.amount||0),0);
   const cats=L_EXP.map(c=>({c,v:ex.filter(e=>e.cat===c).reduce((a,e)=>a+(+e.amount||0),0),n:ex.filter(e=>e.cat===c).length})).filter(x=>x.n).sort((a,b)=>b.v-a.v);
   const months=MOIS.map((m,i)=>{const mm=y+"-"+String(i+1).padStart(2,"0");return {m,r:chf.filter(f=>f.date.startsWith(mm)).reduce((a,f)=>a+tot(f),0),d:ex.filter(e=>e.date.startsWith(mm)).reduce((a,e)=>a+(+e.amount||0),0)}});
-  return {inv,chf,eur,ex,rev,revEur:eur.reduce((a,f)=>a+tot(f),0),paid,dep,res:rev-dep,cats,months,noProof:ex.filter(e=>!e.file&&e.cat!==KM).length,privé:ex.filter(e=>e.pay==="prive").reduce((a,e)=>a+(+e.amount||0),0)};
+  const pv=(DB.privates||[]).filter(p=>p.date.startsWith(y)).sort((a,b)=>b.date.localeCompare(a.date));
+  const pOut=pv.filter(p=>p.type!=="apport").reduce((a,p)=>a+(+p.amount||0),0), pIn=pv.filter(p=>p.type==="apport").reduce((a,p)=>a+(+p.amount||0),0);
+  return {inv,chf,eur,ex,rev,revEur:eur.reduce((a,f)=>a+tot(f),0),paid,dep,res:rev-dep,cats,months,noProof:ex.filter(e=>!e.file&&e.cat!==KM).length,privé:ex.filter(e=>e.pay==="prive").reduce((a,e)=>a+(+e.amount||0),0),pv,pOut,pIn};
+}
+/* Prélèvements privés (compte pro → privé) et apports privés (privé → compte pro) : HORS résultat */
+function privateDialog(p0){
+  const isNew=!p0,p=p0?JSON.parse(JSON.stringify(p0)):{id:"p"+Date.now(),date:todayIso(),type:"prelevement",amount:"",note:""};
+  const dlg=document.createElement("div");
+  dlg.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:30;display:flex;align-items:center;justify-content:center;padding:12px";
+  dlg.innerHTML=`<div class="card" style="width:100%;max-width:460px">
+    <div class="row" style="margin-bottom:10px"><h2 style="margin:0">💸 ${isNew?"Nouveau mouvement privé":"Mouvement privé"}</h2><div class="sp"></div><button class="btn sm" id="p_x">✕</button></div>
+    <label class="f">Type<select id="p_type"><option value="prelevement">Prélèvement : compte pro → mon compte privé</option><option value="apport">Apport : mon argent privé → compte pro</option></select></label>
+    <div class="grid2" style="margin-top:10px"><label class="f">Date<input type="date" id="p_date" value="${esc(p.date)}"></label><label class="f">Montant (CHF)<input type="number" id="p_amt" step="0.05" min="0" value="${esc(p.amount)}"></label></div>
+    <label class="f" style="margin-top:10px">Note<input id="p_note" value="${esc(p.note)}" placeholder="ex. Versement mensuel"></label>
+    <p class="muted" style="font-size:12px">Ne compte ni comme recette ni comme dépense : ton résultat ne change pas.</p>
+    <div class="row"><button class="btn pri" id="p_save">Enregistrer</button>${isNew?"":'<button class="btn danger" id="p_del">Supprimer</button>'}<div class="sp"></div><button class="btn" id="p_cancel">Annuler</button></div></div>`;
+  document.body.appendChild(dlg);const $d=s=>dlg.querySelector(s),close=()=>dlg.remove();
+  $d("#p_type").value=p.type;$d("#p_x").onclick=$d("#p_cancel").onclick=close;
+  $d("#p_save").onclick=()=>{p.type=$d("#p_type").value;p.date=$d("#p_date").value||todayIso();p.amount=r2(+$d("#p_amt").value||0);p.note=$d("#p_note").value.trim();
+    if(!(p.amount>0)){toast("Indique le montant");return}
+    DB.privates=DB.privates||[];const i=DB.privates.findIndex(x=>x.id===p.id);if(i>=0)DB.privates[i]=p;else DB.privates.push(p);
+    save();close();toast("Enregistré (hors résultat)");render()};
+  if($d("#p_del"))$d("#p_del").onclick=()=>{if(!confirm("Supprimer ce mouvement privé ?"))return;DB.privates=DB.privates.filter(x=>x.id!==p.id);save();close();render()};
 }
 function vCompta(){resetMain();
   const years=[...new Set([todayIso().slice(0,4),...DB.invoices.map(f=>f.date.slice(0,4)),...exps().map(e=>e.date.slice(0,4))])].sort().reverse();
@@ -1075,6 +1097,9 @@ function vCompta(){resetMain();
    <div class="card" style="padding:0;overflow:auto;margin-top:16px"><table class="list"><thead><tr><th>Date</th><th>Fournisseur</th><th>Catégorie</th><th class="r">Montant</th><th>Pièce</th></tr></thead><tbody>
     ${list.map(e=>`<tr data-id="${e.id}"><td>${dFr(e.date)}</td><td>${esc(e.supplier||"–")}${e.trip?`<div class="muted" style="font-size:12px">${esc(e.trip)} · ${e.km} km</div>`:e.note?`<div class="muted" style="font-size:12px">${esc(e.note)}</div>`:""}</td><td>${esc(e.cat)}${e.pay==="prive"?' <span class="tag envoyee">privé</span>':""}</td><td class="r">${money(e.amount,"CHF")}</td><td>${e.file?'<button class="btn sm" data-proof="1">📎 Voir</button>':e.cat===KM?'<span class="muted">–</span>':'<span class="tag retard">manquant</span>'}</td></tr>`).join("")||`<tr><td colspan="5" class="muted" style="text-align:center;padding:30px">Aucune dépense${cCat?" dans cette catégorie":""}. Clique sur « + Dépense » pour commencer.</td></tr>`}
    </tbody></table></div>
+   <div class="card" style="margin-top:16px"><div class="row"><h3 style="margin:0">Prélèvements privés ${y}</h3><span class="muted" style="font-size:12px">hors résultat</span><div class="sp"></div><button class="btn sm" id="cPriv">+ Prélèvement / apport</button></div>
+    <div class="row" style="margin:10px 0;gap:24px"><div><div class="muted" style="font-size:12px">Versé sur mon compte privé</div><b style="font-size:18px">${money(D.pOut,"CHF")}</b></div>${D.pIn?`<div><div class="muted" style="font-size:12px">Apports privés sur le compte pro</div><b style="font-size:18px">${money(D.pIn,"CHF")}</b></div>`:""}${D.privé?`<div><div class="muted" style="font-size:12px">Dépenses pro payées en privé</div><b style="font-size:18px">${money(D.privé,"CHF")}</b></div>`:""}</div>
+    ${D.pv.map(p=>`<div class="todo" data-pid="${p.id}"><div class="d">${dFr(p.date)}</div><div style="flex:1">${p.type==="apport"?"Apport privé → compte pro":"Prélèvement → compte privé"}${p.note?` <span class="muted">· ${esc(p.note)}</span>`:""}</div><b>${p.type==="apport"?"+":"−"} ${money(p.amount,"CHF")}</b></div>`).join("")||'<p class="muted" style="margin:0">Aucun mouvement privé pour cette année.</p>'}</div>
    <div class="card" style="margin-top:16px"><h3>Bouclement & fiduciaire</h3>
     <p class="muted" style="margin-top:0">Pour ta déclaration d'impôt d'indépendant ou ta fiduciaire : un récapitulatif imprimable et un journal à ouvrir dans Excel. Les justificatifs restent consultables ici (📎).</p>
     <div class="row"><button class="btn" id="cRep">🖨 Récapitulatif ${y}</button><button class="btn" id="cCsv">⬇ Journal ${y} (Excel)</button></div></div>`;
@@ -1082,7 +1107,9 @@ function vCompta(){resetMain();
   $("#cNew").onclick=()=>expenseDialog(null);
   $("#cKm").onclick=()=>expenseDialog(null,"km");
   if($("#cAll"))$("#cAll").onclick=()=>{cCat="";vCompta()};
-  $("#main").onclick=ev=>{const c=ev.target.closest("[data-cat]");if(c){cCat=cCat===c.dataset.cat?"":c.dataset.cat;vCompta();return}
+  $("#cPriv").onclick=()=>privateDialog(null);
+  $("#main").onclick=ev=>{const pr=ev.target.closest("[data-pid]");if(pr){privateDialog((DB.privates||[]).find(x=>x.id===pr.dataset.pid));return}
+    const c=ev.target.closest("[data-cat]");if(c){cCat=cCat===c.dataset.cat?"":c.dataset.cat;vCompta();return}
     const tr=ev.target.closest("tr[data-id]");if(!tr)return;const e=exps().find(x=>x.id===tr.dataset.id);
     if(ev.target.closest("[data-proof]")){openProof(e.file);return}expenseDialog(e)};
   $("#cRep").onclick=()=>printPages(reportHTML(y,D),"Récapitulatif "+y+" - "+(DB.settings.brand||DB.settings.name));
@@ -1103,6 +1130,11 @@ function reportHTML(y,D){
     ${D.cats.map(c=>row(esc(c.c)+` <span style="color:#777">(${c.n})</span>`,money(c.v,"CHF"))).join("")||row("Aucune dépense","")}
     <tr><td colspan="2" style="height:6mm"></td></tr>
     ${row("<b>Résultat (recettes CHF − dépenses)</b>","<b>"+money(D.res,"CHF")+"</b>","border-top:1.5pt solid #000;border-bottom:1.5pt solid #000;font-size:12pt")}
+    <tr><td colspan="2" style="height:6mm"></td></tr>
+    ${row("<b>Mouvements privés</b> <span style=\"color:#777\">(hors résultat)</span>","","border-bottom:1pt solid #000")}
+    ${row("Prélèvements privés (compte pro → privé)",money(D.pOut,"CHF"))}
+    ${row("Apports privés (privé → compte pro)",money(D.pIn,"CHF"))}
+    ${row("Dépenses pro payées avec de l'argent privé",money(D.privé,"CHF"))}
    </table>
    <div style="margin-top:10mm;font-size:9pt;color:#555">Pièces : ${D.ex.length} dépense(s), dont ${D.noProof} sans justificatif${D.privé?" · "+money(D.privé,"CHF")+" payés avec de l'argent privé":""}.<br>Le détail ligne par ligne est dans le journal ${y} (fichier Excel).</div>
   </div></div>`;
@@ -1113,7 +1145,8 @@ function exportCsv(y,D){
   const rows=[["Date","Type","Pièce","Tiers","Catégorie / objet","Description","Montant","Monnaie","Statut / payé avec","Justificatif"]];
   D.inv.slice().sort((a,b)=>a.date.localeCompare(b.date)).forEach(f=>rows.push([dFr(f.date),"Recette","Facture "+f.no,cname(client(f.client)),f.subject,"",n(calc(f).total),f.cur||"CHF",f.status==="payee"?"payée"+(f.paidOn?" le "+dFr(f.paidOn):""):"à encaisser","facture émise"]));
   D.ex.slice().sort((a,b)=>a.date.localeCompare(b.date)).forEach(e=>rows.push([dFr(e.date),"Dépense","",e.supplier,e.cat,e.trip?e.trip+" ("+e.km+" km)":e.note,"-"+n(e.amount),"CHF",e.pay==="prive"?"argent privé":"compte pro",e.file?"oui":(e.cat===KM?"non requis":"MANQUANT")]));
-  rows.push([]);rows.push(["","","","","","Total recettes CHF",n(D.rev)]);rows.push(["","","","","","Total dépenses",n(-D.dep)]);rows.push(["","","","","","Résultat",n(D.res)]);
+  D.pv.slice().sort((a,b)=>a.date.localeCompare(b.date)).forEach(p=>rows.push([dFr(p.date),p.type==="apport"?"Apport privé":"Prélèvement privé","","","hors résultat",p.note,(p.type==="apport"?"":"-")+n(p.amount),"CHF",p.type==="apport"?"privé → compte pro":"compte pro → privé",""]));
+  rows.push([]);rows.push(["","","","","","Total recettes CHF",n(D.rev)]);rows.push(["","","","","","Total dépenses",n(-D.dep)]);rows.push(["","","","","","Résultat",n(D.res)]);rows.push(["","","","","","Prélèvements privés (hors résultat)",n(-D.pOut)]);if(D.pIn)rows.push(["","","","","","Apports privés (hors résultat)",n(D.pIn)]);
   const csv="﻿"+rows.map(r=>r.map(q).join(";")).join("\r\n");
   downloadBlob(new Blob([csv],{type:"text/csv;charset=utf-8"}),"Journal comptable "+y+" - "+(DB.settings.brand||DB.settings.name)+".csv");
   toast("Journal téléchargé : il s'ouvre dans Excel");
