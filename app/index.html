@@ -251,7 +251,15 @@ function freshSeed(){const d=JSON.parse(JSON.stringify(SEED));d.savedAt=0;addDef
 const DEFAULT_INV_TPL=[
   {id:"i1",name:"Déclaration d'impôt (forfait 150 CHF)",subject:"Déclaration d'impôt {annee}",fee:false,
    lines:[{d:"Déclaration d'impôt {annee} – forfait de base",q:1,p:150}],
-   text:"Voici la facture de mes honoraires pour le mandat accompli de remplir votre déclaration d'impôt {annee}. Je vous prie de bien vouloir vous acquitter de cette facture dans un délai de {delai} jours.\n\nEn vous remerciant d'avance, veuillez agréer, {politesse}, mes meilleures salutations."}
+   text:"Voici la facture de mes honoraires pour le mandat accompli de remplir votre déclaration d'impôt {annee}. Je vous prie de bien vouloir vous acquitter de cette facture dans un délai de {delai} jours.\n\nEn vous remerciant d'avance, veuillez agréer, {politesse}, mes meilleures salutations."},
+  /* Formules d'accompagnement (fiche « Forfaits 2027 ») – {periode} = année couverte par le forfait */
+  ...[["i2","Suivi",49,"Inclus : alerte de fin d'année (3e pilier et déductions possibles, avant le 31 décembre), veille sur vos primes (je vous préviens d'une hausse ou d'une meilleure offre) et une visite à domicile par an pour faire le point sur vos assurances."],
+      ["i3","Confort",299,"Inclus : tout le forfait Suivi, le tableau de suivi de toutes vos polices dans le programme PA (échéances et dates de résiliation), la déclaration d'impôt au tarif de 150 CHF (même avec un bien immobilier ou des titres) et 1 heure de conseil (valeur 150 CHF) : assurances, prévoyance ou fiscalité."],
+      ["i4","Patrimoine",749,"Inclus : tout le forfait Suivi et le tableau de suivi du forfait Confort, la déclaration d'impôt au tarif de 150 CHF (même avec un bien immobilier ou des titres) et 5 h 30 de conseil (valeur 825 CHF) : prévoyance (3e pilier, rachat LPP), assurances, fiscalité."]
+  ].map(([id,nom,prix,inclus])=>({id,name:`Forfait ${nom} (${prix} CHF/an)`,subject:`Forfait d'accompagnement ${nom} {periode}`,fee:false,
+     lines:[{d:`Forfait ${nom} {periode} – période du 01.01.{periode} au 31.12.{periode}`,q:1,p:prix},{k:"note",d:inclus},
+            {k:"note",d:"Forfait annuel reconduit tacitement, résiliable par écrit avec un préavis de 3 mois avant l'échéance. Les heures de conseil sont utilisables pendant la période et ne sont pas reportables."}],
+     text:`Je vous remercie d'avoir choisi le forfait ${nom}. Voici la facture pour la période {periode}. Je vous prie de bien vouloir vous en acquitter dans un délai de {delai} jours.\n\nJe me réjouis de vous accompagner tout au long de l'année. Veuillez agréer, {politesse}, mes meilleures salutations.`}))
 ];
 function addDefaults(d){d.templates=d.templates||[];d.expenses=d.expenses||[];d.privates=d.privates||[];
   d.invTemplates=d.invTemplates||[];DEFAULT_INV_TPL.forEach(t=>{if(!d.invTemplates.some(x=>x.id===t.id))d.invTemplates.push(JSON.parse(JSON.stringify(t)))});
@@ -752,7 +760,9 @@ function vEdit(clientId){resetMain();
   $("#e_tpl").addEventListener("change",e=>{const t=(DB.invTemplates||[]).find(x=>x.id===e.target.value);if(!t)return;
     const filled=f.lines.some(l=>!l.k&&(l.d||"").trim());
     if(filled&&!confirm("Remplacer l'objet, les lignes et le texte par le modèle « "+t.name+" » ?")){e.target.value="";return}
-    const an=String(+(($("#e_date").value||todayIso()).slice(0,4))-1), A=x=>String(x||"").replace(/\{annee\}/g,an), s=DB.settings;
+    /* {annee} = année fiscale (année - 1) ; {periode} = année couverte par un forfait (l'année suivante si facturé en nov./déc.) */
+    const dt=($("#e_date").value||todayIso()), yr=+dt.slice(0,4), an=String(yr-1), per=String(+dt.slice(5,7)>=11?yr+1:yr), s=DB.settings;
+    const A=x=>String(x||"").replace(/\{annee\}/g,an).replace(/\{periode\}/g,per);
     f.subject=A(t.subject);f.text=A(t.text);f.lines=t.lines.map(l=>({...l,d:A(l.d)}));
     if(t.fee&&!f.lines.some(l=>l.k==="pct"||l.k==="fee"))f.lines.push(s.feeMode==="pct"?{k:"pct",d:`Frais administratifs (${s.feePct}%)`,pct:s.feePct}:{k:"fee",d:"Frais administratifs",q:1,p:s.feeFixed});
     $("#e_subject").value=f.subject;$("#e_text").value=f.text;drawLines();preview();toast("Modèle appliqué : vérifie le client puis enregistre")});
