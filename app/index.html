@@ -262,6 +262,7 @@ const DEFAULT_INV_TPL=[
      text:`Je vous remercie d'avoir choisi le forfait ${nom}. Voici la facture pour la période {periode}. Je vous prie de bien vouloir vous en acquitter dans un délai de {delai} jours.\n\nJe me réjouis de vous accompagner tout au long de l'année. Veuillez agréer, {politesse}, mes meilleures salutations.`}))
 ];
 function addDefaults(d){d.templates=d.templates||[];d.expenses=d.expenses||[];d.privates=d.privates||[];
+  d.campaigns=d.campaigns||[];DEFAULT_CAMPAIGNS.forEach(t=>{if(!d.campaigns.some(x=>x.id===t.id))d.campaigns.push(JSON.parse(JSON.stringify(t)))});
   d.invTemplates=d.invTemplates||[];DEFAULT_INV_TPL.forEach(t=>{if(!d.invTemplates.some(x=>x.id===t.id))d.invTemplates.push(JSON.parse(JSON.stringify(t)))});
   /* nouveau tarif horaire 150 CHF (appliqué une seule fois si l'ancien tarif 130 était encore en place) */
   if(d.settings&&!d.settings.rateV150){if(+d.settings.rate===130)d.settings.rate=150;d.settings.rateV150=true}
@@ -582,9 +583,9 @@ window.addEventListener("resize",fitPreview);
 /* ================= Navigation ================= */
 function resetMain(){const m=$("#main"),n=m.cloneNode(false);m.replaceWith(n)}
 let view="home", cur=null, curClient=null, curLetter=null, filt={q:"",st:"",year:""}, cfilt={q:"",st:""};
-function go(v,arg){view=v;document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("on",b.dataset.v===v||(v==="edit"&&b.dataset.v==="list")||(v==="client"&&b.dataset.v==="clients")||(v==="letter"&&b.dataset.v==="letters")));render(arg);window.scrollTo(0,0)}
+function go(v,arg){view=v;document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("on",b.dataset.v===v||(v==="edit"&&b.dataset.v==="list")||(v==="client"&&b.dataset.v==="clients")||(v==="letter"&&b.dataset.v==="letters")||(v==="campaign"&&b.dataset.v==="clients")));render(arg);window.scrollTo(0,0)}
 $("#nav").onclick=e=>{const b=e.target.closest("button");if(b)go(b.dataset.v)};
-function render(arg){({home:vHome,list:vList,edit:vEdit,clients:vClients,client:vClient,letters:vLetters,letter:vLetter,compta:vCompta,settings:vSettings})[view](arg)}
+function render(arg){({home:vHome,list:vList,edit:vEdit,clients:vClients,client:vClient,letters:vLetters,letter:vLetter,campaign:vCampaign,compta:vCompta,settings:vSettings})[view](arg)}
 function syncBanner(){
   if(syncState==="conflict")return `<div class="banner">⚠ Les données ont été modifiées sur un autre appareil pendant que tu travaillais ici. <button class="btn pri sm" onclick="resolveConflict(false)">Recharger (garder l'autre appareil)</button><button class="btn sm" onclick="resolveConflict(true)">Garder ce que j'ai fait ici</button></div>`;
   if(syncState==="offline"||syncState==="error")return `<div class="banner">⚠ Pas de connexion : tes dernières modifications seront envoyées automatiquement dès que le réseau revient. Ne ferme pas l'app d'ici là.</div>`;
@@ -789,7 +790,7 @@ function vClients(){resetMain();
   $("#main").innerHTML=`<div class="filters">
     <input id="cq" placeholder="Rechercher (nom, localité, tél.)…" value="${esc(cfilt.q)}" style="max-width:300px">
     <select id="cst" style="max-width:220px"><option value="">Tous les statuts</option>${L_STATUT.map(s=>`<option>${s}</option>`).join("")}<option value="_none">À compléter</option></select>
-    <span class="muted">${shown.length} fiche(s)</span><div class="sp"></div><button class="btn pri" id="cNew">+ Nouveau client</button></div>
+    <span class="muted">${shown.length} fiche(s)</span><div class="sp"></div><button class="btn" id="cMail">✉ Envoi groupé</button><button class="btn pri" id="cNew">+ Nouveau client</button></div>
    <div class="card" style="padding:0;overflow:auto"><table class="list"><thead><tr><th>Nom</th><th>Localité</th><th>Téléphone</th><th>Statut</th><th>Prochaine action</th><th class="r">Facturé CHF</th></tr></thead><tbody>
    ${shown.map(c=>`<tr data-id="${c.id}"><td><b>${esc(cname(c))}</b>${c.company&&person(c)?`<div class="muted">${esc(person(c))}</div>`:""}</td><td>${esc(c.city)}</td><td>${esc(c.phone)}</td><td>${stTag(c.status)}</td><td>${esc(c.nextAction)}${c.nextDate?` <span class="muted">· ${dFr(c.nextDate)}</span>`:""}</td><td class="r">${tot(c.id)?money(tot(c.id)):""}</td></tr>`).join("")}
    </tbody></table></div>`;
@@ -797,6 +798,7 @@ function vClients(){resetMain();
   $("#cq").oninput=e=>{cfilt.q=e.target.value;const p=e.target.selectionStart;vClients();const q=$("#cq");q.focus();q.setSelectionRange(p,p)};
   $("#cst").onchange=e=>{cfilt.st=e.target.value;vClients()};
   $("#cNew").onclick=()=>{curClient=null;go("client")};
+  $("#cMail").onclick=()=>go("campaign");
   $("#main tbody").onclick=e=>{const tr=e.target.closest("tr[data-id]");if(tr){curClient=tr.dataset.id;go("client")}};
 }
 function vClient(){resetMain();
@@ -817,7 +819,7 @@ function vClient(){resetMain();
      <div class="grid2" style="margin-top:10px">${I("company","Entreprise (si c'est une société)")}${I("contact","À l'attention de (société)")}
       ${I("phone","Téléphone","tel")}${I("email","E-mail","email")}</div>
      <div class="grid4" style="margin-top:10px"><div style="grid-column:span 2">${I("street","Rue et n°")}</div>${I("zip","NPA")}${I("city","Localité")}</div>
-     <div class="grid4" style="margin-top:10px">${I("country","Pays (CH, FR…)")}<div style="grid-column:span 3">${I("polite","Formule dans les factures (auto : "+esc(politeOf({...c,polite:""}))+")")}</div></div>
+     <div class="grid4" style="margin-top:10px">${I("country","Pays (CH, FR…)")}<label class="f">Dans les e-mails<select data-k="tu"><option value="">Vouvoiement (vous)</option><option value="1" ${c.tu==="1"?"selected":""}>Tutoiement (tu)</option></select></label><div style="grid-column:span 2">${I("polite","Formule dans les factures (auto : "+esc(politeOf({...c,polite:""}))+")")}</div></div>
      <details ${b.street?"open":""}><summary>Adresse de facturation différente (ex. employeur, société)</summary><div class="grid2">
       <label class="f">Nom / Société<input data-b="name" value="${esc(b.name)}"></label><label class="f">À l'attention de<input data-b="contact" value="${esc(b.contact)}"></label>
       <label class="f">Rue et n° / Case postale<input data-b="street" value="${esc(b.street)}"></label><div class="grid2"><label class="f">NPA<input data-b="zip" value="${esc(b.zip)}"></label><label class="f">Localité<input data-b="city" value="${esc(b.city)}"></label></div></div></details>
@@ -871,13 +873,14 @@ function vClient(){resetMain();
 const letterTo=l=>l.to==="other"?(toLines(l)[0]||"(destinataire)")+" – pour "+cname(client(l.client)):cname(client(l.client));
 function vLetters(){resetMain();
   const ls=DB.letters.slice().sort((a,b)=>b.date.localeCompare(a.date));
-  $("#main").innerHTML=`<div class="filters"><h2 style="margin:0">Lettres</h2><div class="sp"></div><button class="btn" id="lTest">Page test enveloppe</button><button class="btn pri" id="lNew">+ Nouvelle lettre</button></div>
+  $("#main").innerHTML=`<div class="filters"><h2 style="margin:0">Lettres</h2><div class="sp"></div><button class="btn" id="lTest">Page test enveloppe</button><button class="btn" id="lMail">✉ Envoi groupé (e-mail)</button><button class="btn pri" id="lNew">+ Nouvelle lettre</button></div>
    <div class="card" style="padding:0;overflow:auto"><table class="list"><thead><tr><th>Date</th><th>Destinataire</th><th>Objet</th><th></th></tr></thead><tbody>
    ${ls.map(l=>`<tr data-id="${l.id}"><td>${dFr(l.date)}</td><td>${esc(letterTo(l))}</td><td>${esc(fillTpl(l.subject,l,client(l.client)))}</td><td class="r"><button class="btn sm" data-a="print">🖨 Imprimer</button></td></tr>`).join("")||'<tr><td colspan="4" class="muted" style="text-align:center;padding:30px">Aucune lettre pour l\'instant</td></tr>'}
    </tbody></table></div>
    <p class="muted" style="font-size:12px">L'adresse du destinataire se place toute seule dans la fenêtre de l'enveloppe C5 (feuille A4 pliée en deux). Imprime à 100 %. La position se règle dans Paramètres.</p>`;
   $("#lNew").onclick=()=>{curLetter=null;go("letter")};
   $("#lTest").onclick=()=>printPages(testPageHTML(),"Page test enveloppe");
+  $("#lMail").onclick=()=>go("campaign");
   $("#main tbody").onclick=e=>{const tr=e.target.closest("tr[data-id]");if(!tr)return;const l=DB.letters.find(x=>x.id===tr.dataset.id);
     if(e.target.closest("[data-a=print]"))printPages(letterHTML(l,client(l.client)),"Lettre "+letterTo(l));else{curLetter=l.id;go("letter")}};
 }
@@ -1160,6 +1163,119 @@ function exportCsv(y,D){
   const csv="﻿"+rows.map(r=>r.map(q).join(";")).join("\r\n");
   downloadBlob(new Blob([csv],{type:"text/csv;charset=utf-8"}),"Journal comptable "+y+" - "+(DB.settings.brand||DB.settings.name)+".csv");
   toast("Journal téléchargé : il s'ouvre dans Excel");
+}
+
+/* ================= Envoi groupé (e-mail personnalisé à plusieurs clients) ================= */
+const DEFAULT_CAMPAIGNS=[{
+  id:"c-noel-2026",name:"Fin d'année 2026 (merci + recommandation)",subject:"Merci pour cette première année 🎄",attach:null,sent:{},
+  bodyTu:"Salut {prenom},\n\nÀ quelques jours de Noël, je voulais simplement te dire merci. 2026 a été ma première année d'activité, et si j'ai pu avancer, c'est grâce à des personnes comme toi, qui m'ont fait confiance. Ça compte énormément pour moi.\n\nSi, pendant les fêtes, tu penses à un proche qui se pose des questions sur ses assurances, sa retraite ou sa déclaration d'impôt, n'hésite pas à lui parler de moi. Le premier rendez-vous est gratuit et sans engagement. Tu peux aussi me donner son nom et son numéro, avec son accord : je le contacterai discrètement, sans aucune pression. Et si personne ne te vient en tête, aucun souci, ce n'est pas du tout une obligation.\n\nPetite nouveauté pour 2027 : la FINMA a fortement augmenté ses frais de surveillance pour les intermédiaires indépendants comme moi. Pour pouvoir continuer à t'accompagner dans de bonnes conditions, je propose donc trois formules annuelles, dès 49 CHF par an. Je te mets la fiche en pièce jointe, pour information.\n\nJe te souhaite un très beau Noël et de belles fêtes auprès de tes proches.\n\nÀ très vite,",
+  bodyVous:"{bonjour}\n\nÀ quelques jours de Noël, je voulais simplement vous dire merci. 2026 a été ma première année d'activité, et si j'ai pu avancer, c'est grâce à des personnes comme vous, qui m'ont fait confiance. Cela compte énormément pour moi.\n\nSi, pendant les fêtes, vous pensez à un proche qui se pose des questions sur ses assurances, sa retraite ou sa déclaration d'impôt, n'hésitez pas à lui parler de moi. Le premier rendez-vous est gratuit et sans engagement. Vous pouvez aussi me donner son nom et son numéro, avec son accord : je le contacterai discrètement, sans aucune pression. Et si personne ne vous vient en tête, aucun souci, ce n'est pas du tout une obligation.\n\nPetite nouveauté pour 2027 : la FINMA a fortement augmenté ses frais de surveillance pour les intermédiaires indépendants comme moi. Pour pouvoir continuer à vous accompagner dans de bonnes conditions, je propose donc trois formules annuelles, dès 49 CHF par an. Je vous mets la fiche en pièce jointe, pour information.\n\nJe vous souhaite un très beau Noël et de belles fêtes auprès de vos proches.\n\nÀ très bientôt,"
+}];
+let campId=null, campSel=null, campPrev=null, campBlob=null;
+const campaign=()=>{const l=DB.campaigns||[];return l.find(x=>x.id===campId)||l[0]};
+function campText(k,c){
+  const tu=c.tu==="1", first=c.company&&!c.first?"":(c.first||"");
+  const bonjour=c.civ&&c.last&&!c.company?"Bonjour "+c.civ+" "+c.last+",":(first&&!c.company?"Bonjour "+first+",":"Bonjour,");
+  const v={prenom:first||(c.company?"":c.last)||"",bonjour,nom:cname(c)};
+  const body=(tu?k.bodyTu:k.bodyVous)||"";
+  return {to:(c.email||"").trim(),subject:k.subject,body:body.replace(/\{(prenom|bonjour|nom)\}/g,(m,x)=>v[x]).replace("Salut ,","Salut,")};
+}
+async function campAttach(k){
+  if(!k.attach)return null;
+  if(campBlob&&campBlob.path===k.attach.path)return campBlob.file;
+  const {data,error}=await sb.storage.from(BUCKET).download(k.attach.path);if(error)throw error;
+  const file=new File([data],k.attach.name,{type:"application/pdf"});campBlob={path:k.attach.path,file};return file;
+}
+function campMarkSent(k,c,how){
+  k.sent=k.sent||{};k.sent[c.id]=todayIso();
+  if(c.email&&!client(c.id).email)client(c.id).email=c.email;
+  DB.activities.push({id:"a"+Date.now()+c.id,client:c.id,date:todayIso(),type:"Email",summary:"E-mail « "+k.subject+" » ("+how+")",next:"",nextDate:""});
+}
+function vCampaign(){resetMain();
+  const k=campaign(); if(!k){$("#main").innerHTML='<div class="card">Aucun envoi groupé.</div>';return}
+  campId=k.id;
+  const list=sortedClients().filter(c=>c.status!=="7 - Perdu");
+  if(!campSel)campSel=new Set(list.filter(c=>c.email&&!(k.sent||{})[c.id]).map(c=>c.id));
+  const withMail=list.filter(c=>c.email), mobile=isMobile();
+  $("#main").innerHTML=`<div class="filters"><button class="btn" id="kBack">← Clients</button><h2 style="margin:0">✉ Envoi groupé</h2>
+    <select id="kSel" style="max-width:320px">${(DB.campaigns||[]).map(x=>`<option value="${x.id}" ${x.id===k.id?"selected":""}>${esc(x.name)}</option>`).join("")}</select><div class="sp"></div><button class="btn sm" id="kNew">+ Nouvel envoi</button></div>
+   <div class="cols"><div class="stack">
+    <div class="card"><h3>Texte</h3>
+     <label class="f">Nom de l'envoi (pour toi)<input id="kName" value="${esc(k.name)}"></label>
+     <label class="f" style="margin-top:8px">Objet<input id="kSub" value="${esc(k.subject)}"></label>
+     <label class="f" style="margin-top:8px">Version « tu » ({prenom} = prénom du client)<textarea id="kTu" rows="9">${esc(k.bodyTu)}</textarea></label>
+     <label class="f" style="margin-top:8px">Version « vous » ({bonjour} = « Bonjour Madame Dutoit, »)<textarea id="kVous" rows="9">${esc(k.bodyVous)}</textarea></label>
+     <p class="muted" style="font-size:12px;margin:6px 0 0">Pas de signature ici : Outlook ajoute la tienne.</p>
+     <div style="margin-top:10px"><div class="f" style="font-size:12px;color:var(--muted)">Pièce jointe (PDF)</div><div class="row" style="margin-top:4px" id="kAtt"></div><input type="file" id="kFile" accept="application/pdf" hidden></div>
+     <div class="row" style="margin-top:12px"><button class="btn pri" id="kSave">Enregistrer le texte</button></div></div>
+    <div class="card"><h3>Aperçu <span class="muted" id="kPrevWho" style="font-weight:normal"></span></h3><div id="kPrev" style="white-space:pre-line;font-size:13px;line-height:1.5;border:1px solid var(--line);border-radius:6px;padding:10px;background:#fafafa"></div></div>
+   </div>
+   <div class="card" style="padding:0">
+    <div class="row" style="padding:12px 12px 0"><h3 style="margin:0">Destinataires</h3><span class="muted" id="kCount"></span><div class="sp"></div><button class="btn sm" id="kAll">Tous (avec e-mail)</button><button class="btn sm" id="kNone">Aucun</button></div>
+    <div style="overflow:auto"><table class="list"><thead><tr><th></th><th>Client</th><th>E-mail</th><th>Tu / vous</th><th>Envoyé</th><th></th></tr></thead><tbody>
+     ${list.map(c=>{const s=(k.sent||{})[c.id];return `<tr data-id="${c.id}" style="${c.email?"":"opacity:.55"}"><td><input type="checkbox" data-chk ${campSel.has(c.id)?"checked":""} ${c.email?"":"disabled"}></td>
+       <td><b>${esc(cname(c))}</b>${c.company&&person(c)?`<div class="muted" style="font-size:12px">${esc(person(c))}</div>`:""}</td>
+       <td style="font-size:12px">${c.email?esc(c.email):'<span class="muted">pas d\'e-mail</span>'}</td>
+       <td><select data-tu style="width:auto;padding:3px 6px;font-size:12px"><option value="">vous</option><option value="1" ${c.tu==="1"?"selected":""}>tu</option></select></td>
+       <td>${s?`<span class="tag payee">${dFr(s)}</span>`:'<span class="muted">–</span>'}</td>
+       <td class="r">${c.email?`<button class="btn sm" data-go>${mobile?"Envoyer":"Préparer"}</button>`:""}</td></tr>`}).join("")}
+    </tbody></table></div>
+    <div style="padding:12px;border-top:1px solid var(--line)">
+     ${mobile?'<p class="muted" style="font-size:12px;margin:0">Sur iPhone, touche « Envoyer » client par client : le PDF est joint, choisis Outlook. (L\'objet est à coller : il est copié automatiquement.)</p>'
+      :`<button class="btn pri" id="kBatch">Préparer les mails sélectionnés</button>
+       <p class="muted" style="font-size:12px;margin:8px 0 0">Un mail par client, déjà rempli (prénom, tu/vous, objet, PDF joint), est téléchargé. Ouvre-les un par un depuis les téléchargements d'Edge (en haut à droite) : Outlook les ouvre prêts à envoyer. Edge peut te demander d'autoriser plusieurs téléchargements : accepte. Fais d'abord un essai en t'envoyant le mail à toi.</p>`}
+    </div></div></div>`;
+  const readK=()=>{k.name=$("#kName").value.trim()||k.name;k.subject=$("#kSub").value;k.bodyTu=$("#kTu").value;k.bodyVous=$("#kVous").value};
+  const drawAtt=()=>{const r=$("#kAtt");
+    r.innerHTML=k.attach?`<span class="tag payee">📎 ${esc(k.attach.name)}</span><button class="btn sm" id="kAttV">Voir</button><button class="btn sm" id="kAttR">Retirer</button>`
+      :`<button class="btn sm pri" id="kAttP">Choisir le PDF</button><span class="muted" style="font-size:12px">ex. « Forfaits 2027 – version finale.pdf »</span>`;
+    if($("#kAttP"))$("#kAttP").onclick=()=>$("#kFile").click();
+    if($("#kAttV"))$("#kAttV").onclick=()=>openProof(k.attach);
+    if($("#kAttR"))$("#kAttR").onclick=()=>{removeProof(k.attach);k.attach=null;campBlob=null;save();drawAtt()}};
+  $("#kFile").onchange=async ev=>{const f=ev.target.files[0];ev.target.value="";if(!f)return;
+    if(f.type!=="application/pdf"){toast("Choisis un fichier PDF");return}
+    $("#kAtt").innerHTML='<span class="muted">⏳ Envoi du PDF…</span>';
+    try{const path=`${uid}/envois/${k.id}-${Date.now()}.pdf`;const {error}=await sb.storage.from(BUCKET).upload(path,f,{contentType:"application/pdf",upsert:true});if(error)throw error;
+      if(k.attach)removeProof(k.attach);k.attach={path,name:f.name,size:f.size};campBlob={path,file:f};save();toast("PDF joint")}
+    catch(e){toast(storageMsg(e))}drawAtt()};
+  drawAtt();
+  if(mobile&&k.attach)campAttach(k).catch(()=>{}); /* iPhone : PDF chargé d'avance pour que le partage s'ouvre tout de suite */
+  const preview=()=>{readK();const sel=[...campSel].map(client).filter(c=>c.id);const c=client(campPrev)&&client(campPrev).id?client(campPrev):(sel[0]||withMail[0]);
+    if(!c||!c.id){$("#kPrev").textContent="Choisis au moins un client.";return}
+    const t=campText(k,c);$("#kPrevWho").textContent="· "+cname(c)+" ("+(c.tu==="1"?"tu":"vous")+")";
+    $("#kPrev").textContent="À : "+(t.to||"—")+"\nObjet : "+t.subject+(k.attach?"\nPièce jointe : "+k.attach.name:"")+"\n\n"+t.body+"\n\n[ta signature Outlook]"};
+  const count=()=>{$("#kCount").textContent=campSel.size+" sélectionné(s) sur "+withMail.length+" avec e-mail"};
+  preview();count();
+  ["kSub","kTu","kVous","kName"].forEach(id=>$("#"+id).addEventListener("input",preview));
+  $("#kSave").onclick=()=>{readK();save();toast("Texte enregistré")};
+  $("#kBack").onclick=()=>go("clients");
+  $("#kSel").onchange=e=>{readK();campId=e.target.value;campSel=null;campPrev=null;vCampaign()};
+  $("#kNew").onclick=()=>{readK();const n={id:"c"+Date.now(),name:"Nouvel envoi",subject:"",bodyTu:"Salut {prenom},\n\n",bodyVous:"{bonjour}\n\n",attach:null,sent:{}};DB.campaigns.push(n);campId=n.id;campSel=null;save();vCampaign()};
+  $("#kAll").onclick=()=>{campSel=new Set(withMail.map(c=>c.id));vCampaign()};
+  $("#kNone").onclick=()=>{campSel=new Set();vCampaign()};
+  const one=async(c,batch)=>{const t=campText(k,c);let file=null;
+    try{file=await campAttach(k)}catch(e){toast(storageMsg(e));if(k.attach)return false}
+    if(isMobile()){
+      try{await navigator.clipboard.writeText(t.subject)}catch(e){}
+      if(file&&navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file],title:t.subject,text:t.body})}catch(e){if(e.name==="AbortError")return false}}
+      else location.href="mailto:"+encodeURIComponent(t.to).replace(/%40/g,"@")+"?subject="+encodeURIComponent(t.subject)+"&body="+encodeURIComponent(t.body.replace(/\r?\n/g,"\r\n"));
+      campMarkSent(k,c,"partage iPhone");
+    }else{
+      downloadBlob(await makeEml(t.to,t.subject,t.body,file,file?file.name:""),"Mail - "+cname(c).replace(/[\\/:*?"<>|]/g,"")+".eml");
+      campMarkSent(k,c,"préparé pour Outlook");
+    }
+    return true};
+  $("#main").addEventListener("change",e=>{const tr=e.target.closest("tr[data-id]");if(!tr)return;const c=client(tr.dataset.id);
+    if(e.target.matches("[data-chk]")){e.target.checked?campSel.add(c.id):campSel.delete(c.id);count();preview()}
+    if(e.target.matches("[data-tu]")){c.tu=e.target.value;save();campPrev=c.id;preview()}});
+  $("#main").addEventListener("click",async e=>{const tr=e.target.closest("tr[data-id]");if(!tr)return;const c=client(tr.dataset.id);
+    if(e.target.closest("[data-go]")){readK();if(await one(c)){save();vCampaign();toast(isMobile()?"Noté comme envoyé":"Mail téléchargé : ouvre-le pour l'envoyer depuis Outlook")}return}
+    if(!e.target.closest("input,select")){campPrev=c.id;preview()}});
+  if($("#kBatch"))$("#kBatch").onclick=async()=>{readK();const sel=[...campSel].map(client).filter(c=>c.id&&c.email);
+    if(!sel.length){toast("Coche au moins un client");return}
+    if(!confirm(sel.length+" mail(s) personnalisé(s) vont être téléchargés pour Outlook. Continuer ?"))return;
+    let n=0;for(const c of sel){if(await one(c,true))n++;await new Promise(r=>setTimeout(r,450))}
+    save();campSel=new Set();vCampaign();toast(n+" mail(s) prêts dans tes téléchargements : ouvre-les un par un et clique sur Envoyer")};
 }
 
 /* ================= Paramètres ================= */
